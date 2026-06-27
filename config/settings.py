@@ -331,6 +331,33 @@ class Settings:
     ])
 
 
+def _get_secret(key: str, default: str = "") -> str:
+    """Read a config value, preferring Streamlit secrets over the environment.
+
+    Streamlit Cloud exposes secrets only through ``st.secrets`` — they are not
+    injected as environment variables — so we check there first. Accessing
+    ``st.secrets`` raises when no secrets file is present (the usual case for
+    local development), so any failure falls through to ``os.getenv``, which
+    picks up values from ``.env`` via the ``load_dotenv`` call above.
+
+    Args:
+        key: Name of the secret / environment variable to read.
+        default: Value returned when the key is absent from both sources.
+
+    Returns:
+        The configured value, or *default* if it is set in neither place.
+    """
+    try:
+        import streamlit as st
+
+        value = st.secrets.get(key)
+        if value:
+            return str(value)
+    except Exception:
+        pass
+    return os.getenv(key, default)
+
+
 def _load_settings() -> Settings:
     """Construct Settings, overriding defaults with environment variables.
 
@@ -338,8 +365,8 @@ def _load_settings() -> Settings:
         A fully populated, frozen Settings instance.
     """
     return Settings(
-        LOG_LEVEL=os.getenv("LOG_LEVEL", "INFO").upper(),
-        UPSTOX_ANALYTICS_TOKEN=os.getenv("UPSTOX_ANALYTICS_TOKEN", ""),
+        LOG_LEVEL=_get_secret("LOG_LEVEL", "INFO").upper(),
+        UPSTOX_ANALYTICS_TOKEN=_get_secret("UPSTOX_ANALYTICS_TOKEN", ""),
     )
 
 
