@@ -1,0 +1,58 @@
+# ── Environment / secrets ─────────────────────────────────────────────
+# Never commit real credentials. .env.example is the only env file tracked.
+.env
+.env.*
+!.env.example
+*.env
+
+# ── Python ────────────────────────────────────────────────────────────
+# A bare __pycache__/ pattern matches that folder at ANY depth, so every
+# nested cache (config/, data/, utils/, indicators/, ui/, tests/, ...) is
+# ignored — no need to list them individually.
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+*.whl
+
+# ── Virtual environments ──────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ── Testing ───────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# ── Streamlit ─────────────────────────────────────────────────────────
+# Ignore deployed secrets only; a committed .streamlit/config.toml (theme,
+# server settings) is fine and stays tracked.
+.streamlit/secrets.toml
+
+# ── App-generated data / artifacts ────────────────────────────────────
+# Upstox instrument master (regenerated on demand) and scratch outputs.
+data/instruments_cache.json
+broken_images_*.txt
+
+# ── IDEs ──────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+
+# ── OS cruft ──────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Jupyter ───────────────────────────────────────────────────────────
+.ipynb_checkpoints/

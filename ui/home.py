@@ -1,0 +1,213 @@
+"""Home dashboard view: market overview, watchlist grid, and search.
+
+This is the landing screen shown before the user drills into a single
+instrument. It renders three things:
+
+1. A **search box** that runs free-text through :func:`data.symbol_resolver.resolve`
+   so "nifty 50", "reliance", "hdfc bank" all work, with "did you mean"
+   suggestions when the query is ambiguous.
+2. A **market overview** strip of indices (NIFTY 50, BANK NIFTY, …).
+3. A **watchlist grid** of equities, each card showing live price, day change,
+   and a short-term BUY/HOLD/SELL read.
+
+Navigation is via ``st.session_state``: selecting an instrument sets
+``active_ticker``/``view="detail"`` and reruns, which ``app.py`` routes to the
+detail view. Per-instrument snapshots are cached so bouncing between home and
+detail does not refetch the whole board.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict
+
+import streamlit as st
+
+from config.settings import (
+    get_timeframe_profile,
+    instrument_display_name,
+    is_index,
+    settings,
+)
+from data.symbol_resolver import resolve
+from data.upstox_provider import UpstoxProvider
+from recommendations.technical_engine import TechnicalEngine
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+_SIGNAL_ICON: Dict[str, str] = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⚪"}
+_SIGNAL_COLOUR: Dict[str, str] = {"BUY": "#66bb6a", "SELL": "#ef5350", "HOLD": "#b0bec5"}
+
+# The horizon used for the at-a-glance signal on home cards. The full detail
+# view still computes all three horizons.
+_GLANCE_KEY = "short"
+
+
+def go_to_detail(ticker: str) -> None:
+    """Switch to the detail view for *ticker* and rerun."""
+    # Clear any lingering failed-search state so returning to home is clean.
+    st.session_state.pop("search_fail", None)
+    st.session_state["active_ticker"] = ticker
+    st.session_state["view"] = "detail"
+    st.rerun()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _snapshot(ticker: str, token: str) -> Dict[str, Any]:
+    """Return a lightweight price + single-signal snapshot for one instrument.
+
+    Cached for 5 minutes per (ticker, token) so the home board loads once and
+    survives navigation. Never raises — failures land in the ``error`` field.
+    """
+    snap: Dict[str, Any] = {
+        "ticker": ticker,
+        "name": instrument_display_name(ticker),
+        "is_index": is_index(ticker),
+        "ltp": None,
+        "change_pct": None,
+        "signal": None,
+        "confidence": None,
+        "error": None,
+    }
+    if not token:
+        snap["error"] = "No Upstox token"
+        return snap
+    try:
+        provider = UpstoxProvider(api_token=token)
+        res = resolve(ticker)
+        key = res.instrument_key if res.ok else None
+
+        quote = provider.fetch_live_quote(ticker, instrument_key=key)
+        ltp, open_ = quote.get("ltp"), quote.get("open")
+        snap["ltp"] = ltp
+        if ltp is not None and open_:
+            snap["change_pct"] = (ltp - open_) / open_ * 100.0
+
+        profile = get_timeframe_profile(_GLANCE_KEY)
+        fetch = provider.fetch_with_metadata(
+            ticker, profile.period, profile.interval, instrument_key=key)
+        if fetch.ok and fetch.candle_count >= profile.min_bars:
+            result = TechnicalEngine().generate(fetch.df, ticker, profile)
+            snap["signal"] = result.signal
+            snap["confidence"] = result.confidence
+        elif fetch.error:
+            snap["error"] = fetch.error
+    except Exception as exc:  # noqa: BLE001 — snapshot must never break the grid
+        snap["error"] = str(exc)
+        logger.warning("Home snapshot failed for %s: %s", ticker, exc)
+    return snap
+
+
+def _price_str(snap: Dict[str, Any]) -> str:
+    ltp = snap.get("ltp")
+    return f"₹{ltp:,.2f}" if ltp is not None else "—"
+
+
+def _delta_str(snap: Dict[str, Any]):
+    pct = snap.get("change_pct")
+    return f"{pct:+.2f}%" if pct is not None else None
+
+
+def _signal_caption(snap: Dict[str, Any]) -> str:
+    sig = snap.get("signal")
+    if not sig:
+        return ""
+    icon = _SIGNAL_ICON.get(sig, "⚪")
+    colour = _SIGNAL_COLOUR.get(sig, "#b0bec5")
+    conf = snap.get("confidence")
+    conf_txt = f" · {conf * 100:.0f}%" if conf is not None else ""
+    return (
+        f"<span style='color:{colour};font-weight:700;'>{icon} {sig}</span>"
+        f"<span style='color:#90a4ae;'>{conf_txt}</span>"
+    )
+
+
+def _render_card(snap: Dict[str, Any]) -> None:
+    """Render one clickable instrument card inside the current column."""
+    ticker = snap["ticker"]
+    with st.container(border=True):
+        st.metric(snap["name"], _price_str(snap), delta=_delta_str(snap))
+        caption = _signal_caption(snap)
+        if caption:
+            st.markdown(caption, unsafe_allow_html=True)
+        elif snap.get("error"):
+            st.caption("⚠️ signal unavailable")
+        if st.button("View analysis →", key=f"open_{ticker}", width="stretch"):
+            go_to_detail(ticker)
+
+
+def _render_search() -> None:
+    """Render the search box and resolve free-text input via the transformer."""
+    with st.form("home_search", clear_on_submit=False):
+        cols = st.columns([5, 1])
+        with cols[0]:
+            query = st.text_input(
+                "Search any stock or index",
+                placeholder="e.g. Nifty 50, RELIANCE, HDFC Bank",
+                label_visibility="collapsed",
+            )
+        with cols[1]:
+            submitted = st.form_submit_button("Search", width="stretch")
+
+    if submitted and query.strip():
+        res = resolve(query)
+        if res.ok:
+            # Resolved cleanly — jump straight to the detail view.
+            go_to_detail(res.ticker)
+        else:
+            # Persist the failure so the suggestion buttons survive the rerun
+            # their own click triggers (an unrendered button can't be clicked).
+            st.session_state["search_fail"] = res
+
+    fail = st.session_state.get("search_fail")
+    if fail is not None:
+        st.warning(fail.message)
+        if fail.suggestions:
+            sugg_cols = st.columns(len(fail.suggestions))
+            for col, (ticker, name) in zip(sugg_cols, fail.suggestions):
+                with col:
+                    if st.button(name, key=f"sugg_{ticker}", width="stretch"):
+                        go_to_detail(ticker)
+
+
+def render_home(token: str) -> None:
+    """Render the full home dashboard.
+
+    Args:
+        token: Upstox analytics token; an empty string renders the board
+            without live prices/signals (search and navigation still work).
+    """
+    st.title("📈 Stock Dashboard")
+    st.caption(
+        "Search any NSE or BSE stock or index (by name or symbol), "
+        "or pick one from your watchlist below."
+    )
+
+    _render_search()
+    st.divider()
+
+    # ── Market overview (indices) ────────────────────────────────────────────
+    st.subheader("Markets")
+    with st.spinner("Loading market overview…"):
+        index_snaps = [_snapshot(t, token) for t in settings.INDEX_TICKERS]
+    index_cols = st.columns(len(index_snaps) or 1)
+    for col, snap in zip(index_cols, index_snaps):
+        with col:
+            _render_card(snap)
+
+    st.divider()
+
+    # ── Watchlist grid (equities) ────────────────────────────────────────────
+    st.subheader("Your watchlist")
+    with st.spinner("Loading watchlist…"):
+        eq_snaps = [_snapshot(t, token) for t in settings.DEFAULT_TICKERS]
+
+    per_row = 4
+    for start in range(0, len(eq_snaps), per_row):
+        row = eq_snaps[start:start + per_row]
+        cols = st.columns(per_row)
+        for col, snap in zip(cols, row):
+            with col:
+                _render_card(snap)
+
+    st.caption("Data via Upstox · prices/signals cached for 5 min")
