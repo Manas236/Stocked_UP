@@ -18,14 +18,23 @@ URL, request parameters, raw response metadata, and any error.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
+import pandas as pd
 import streamlit as st
 
+from banking.routing import is_banking_symbol
+from banking.signals import BankingSignalResult, generate_banking_signal
+from banking.signals import signal_for as banking_signal_for
+from banking.visuals import Panel, render_panels
 from config.settings import (
+    BANKING_MODULE_ENABLED,
+    TimeframeProfile,
+    get_sector,
     get_timeframe_profile,
     instrument_display_name,
     is_index,
+    profile_for,
     settings,
 )
 from data import instrument_master
@@ -164,6 +173,67 @@ def _render_debug_panel(run: TimeframeRun) -> None:
             st.error(fetch.error)
 
 
+def _detail_signal(
+    engine: TechnicalEngine,
+    df: pd.DataFrame,
+    ticker: str,
+    profile: TimeframeProfile,
+    token: str,
+) -> RecommendationResult:
+    """Return the per-timeframe signal for the detail view.
+
+    The banking dispatch branch for the detail page: banking symbols (flag on)
+    resolve through :func:`banking.signals.signal_for` - matching the home glance
+    card - while everything else uses the base technical engine. A banking
+    failure degrades to the technical signal so a card is never blanked.
+    """
+    if BANKING_MODULE_ENABLED and is_banking_symbol(ticker):
+        try:
+            return banking_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning(
+                "Banking detail signal failed for %s [%s]; using technical: %s",
+                ticker, profile.label, exc,
+            )
+    return engine.generate(df, ticker, profile)
+
+
+def _render_banking_diagnostics(bundle: BankingSignalResult, panels: List[Panel]) -> None:
+    """Render the banking audit trail (banks only, diagnostics mode).
+
+    Mirrors the existing "show exactly what we got, hide nothing" spirit: each
+    data source used vs skipped (+reason/freshness), each overlay applied vs
+    skipped (+reason), the base-vs-final signal, and each panel rendered real vs
+    placeholder.
+    """
+    st.subheader("Banking overlays - diagnostics")
+    st.caption(
+        f"Base technical: **{bundle.base_signal}** ({bundle.base_confidence * 100:.0f}%)"
+        f"  ->  Final banking: **{bundle.result.signal}** ({bundle.result.confidence * 100:.0f}%)"
+    )
+
+    st.markdown("**Data sources** (used vs skipped)")
+    st.dataframe(pd.DataFrame([
+        {"Source": s.name, "Used": "yes" if s.ok else "no", "Backend": s.source or "-",
+         "As of": s.as_of or "-", "Reason": s.reason or ""}
+        for s in bundle.sources
+    ]), use_container_width=True, hide_index=True)
+
+    st.markdown("**Overlays** (applied vs skipped)")
+    st.dataframe(pd.DataFrame([
+        {"Overlay": o.name, "Available": "yes" if o.available else "no",
+         "Applied": "yes" if o.applied else "no", "Finding": o.hint, "Detail": o.detail}
+        for o in bundle.overlays
+    ]), use_container_width=True, hide_index=True)
+
+    st.markdown("**Panels** (rendered vs placeholder)")
+    st.dataframe(pd.DataFrame([
+        {"Panel": p.title, "Rendered": "real" if p.available else "placeholder",
+         "Reason": p.reason or ""}
+        for p in panels
+    ]), use_container_width=True, hide_index=True)
+
+
 def _init_state() -> None:
     """Initialise navigation state on first run."""
     if "view" not in st.session_state:
@@ -210,6 +280,11 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
 
     provider = UpstoxProvider(api_token=settings.UPSTOX_ANALYTICS_TOKEN)
     engine = TechnicalEngine()
+    token = settings.UPSTOX_ANALYTICS_TOKEN
+    # The single detail-view dispatch decision: route banks through the banking
+    # module only when the feature flag is on. False => every branch below is the
+    # generic path, byte-for-byte as before.
+    use_banking = BANKING_MODULE_ENABLED and is_banking_symbol(ticker)
 
     # Resolve once to the authoritative Upstox key for every fetch below.
     res = resolve(ticker)
@@ -223,8 +298,13 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
         st.rerun()
 
     kind = "Index" if asset_type == "index" else "Equity"
+    sector = get_sector(ticker)
+    caption_parts = [ticker]
+    if sector:
+        caption_parts.append(sector)
+    caption_parts += [kind, "🟢 Upstox-only mode"]
     st.title(f"📈 {display_name}")
-    st.caption(f"{ticker} · {kind} · 🟢 Upstox-only mode")
+    st.caption(" · ".join(caption_parts))
 
     # ── Live quote up top ───────────────────────────────────────────────────────
     try:
@@ -246,9 +326,15 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
 
     for profile in settings.TIMEFRAME_PROFILES:
         with render_loading_spinner(f"Fetching {ticker} · {profile.label} from Upstox…"):
+            # Fetch on the BASE profile's window — sector overrides never touch
+            # period/interval, only the indicator maths applied below.
             fetch = provider.fetch_with_metadata(
                 ticker, profile.period, profile.interval, instrument_key=instrument_key)
-        run = TimeframeRun(profile=profile, fetch=fetch)
+        # Sector-adjusted profile. Resolve ONCE so the bars gate and the engine
+        # use the same effective profile — an override that widens min_bars must
+        # not desync them.
+        eff_profile = profile_for(ticker, profile)
+        run = TimeframeRun(profile=eff_profile, fetch=fetch)
 
         if run.enough_bars:
             # Log the dataframe shape before indicators are calculated (req. 5).
@@ -260,7 +346,7 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
                 fetch.detected_interval,
             )
             try:
-                run.result = engine.generate(fetch.df, ticker, profile)
+                run.result = _detail_signal(engine, fetch.df, ticker, eff_profile, token)
             except Exception as exc:  # noqa: BLE001
                 run.engine_error = str(exc)
                 logger.error("Engine failed for %s [%s]: %s", ticker, profile.label, exc)
@@ -317,6 +403,34 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
         return
 
     df_chart = chart_run.fetch.df
+
+    # ── Banking detail panels (flag-gated) ───────────────────────────────────────
+    # Swap ONLY the chart-panel region for the 10-panel banking view; the header,
+    # live quote, consensus, and recommendation cards above are reused as-is. Any
+    # failure degrades to the generic chart block below (never a blank page).
+    if use_banking:
+        bundle: Optional[BankingSignalResult] = None
+        try:
+            eff_chart_profile = profile_for(ticker, chart_profile)
+            bundle = generate_banking_signal(df_chart, ticker, eff_chart_profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - fall back to the generic charts
+            logger.warning(
+                "Banking panels failed for %s [%s]; using generic charts: %s",
+                ticker, chart_profile.label, exc,
+            )
+        if bundle is not None:
+            panels = render_panels(
+                bundle, df_chart, chart_profile=chart_profile,
+                show_bollinger=config["show_bollinger"],
+            )
+            if show_debug:
+                _render_banking_diagnostics(bundle, panels)
+            st.subheader(f"Indicator readings · {chart_profile.label}")
+            if chart_run.result is not None:
+                render_indicator_table(chart_run.result.indicator_values)
+            else:
+                st.info("No indicator values to display for this timeframe.")
+            return
 
     sma_short = calculate_sma(df_chart, chart_profile.sma_short)
     sma_long = calculate_sma(df_chart, chart_profile.sma_long)

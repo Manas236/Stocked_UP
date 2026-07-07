@@ -18,18 +18,30 @@ detail does not refetch the whole board.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Dict
 
+import pandas as pd
 import streamlit as st
 
+from banking.routing import is_banking_symbol
+from banking.signals import signal_for as banking_signal_for
 from config.settings import (
+    BANKING_MODULE_ENABLED,
+    SECTOR_PARAMETER_OVERRIDES,
+    TimeframeProfile,
+    equities_by_sector,
+    get_sector,
     get_timeframe_profile,
     instrument_display_name,
     is_index,
+    profile_for,
     settings,
 )
 from data.symbol_resolver import resolve
 from data.upstox_provider import UpstoxProvider
+from recommendations.base_engine import RecommendationResult
 from recommendations.technical_engine import TechnicalEngine
 from utils.logger import get_logger
 
@@ -42,6 +54,13 @@ _SIGNAL_COLOUR: Dict[str, str] = {"BUY": "#66bb6a", "SELL": "#ef5350", "HOLD": "
 # view still computes all three horizons.
 _GLANCE_KEY = "short"
 
+# Cache-buster for the snapshot cache: a short fingerprint of the active sector
+# overrides. Passed into ``_snapshot`` so editing SECTOR_PARAMETER_OVERRIDES
+# invalidates cached glance signals instead of serving stale (pre-tune) results.
+_OVERRIDES_VERSION = hashlib.sha1(
+    json.dumps(SECTOR_PARAMETER_OVERRIDES, sort_keys=True, default=str).encode()
+).hexdigest()[:12]
+
 
 def go_to_detail(ticker: str) -> None:
     """Switch to the detail view for *ticker* and rerun."""
@@ -52,17 +71,41 @@ def go_to_detail(ticker: str) -> None:
     st.rerun()
 
 
+def _glance_signal(
+    df: pd.DataFrame, ticker: str, profile: TimeframeProfile, token: str
+) -> RecommendationResult:
+    """Return the glance signal for a home card.
+
+    The single banking dispatch branch for the home board: when the banking
+    module is enabled and *ticker* is a banking symbol, the signal is resolved
+    through :func:`banking.signals.signal_for` (so the board card agrees with the
+    banking detail view); otherwise the base :class:`TechnicalEngine` is used,
+    exactly as before. A banking failure is caught and degraded to the technical
+    signal so a bank can never blank its card.
+    """
+    if BANKING_MODULE_ENABLED and is_banking_symbol(ticker):
+        try:
+            return banking_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning("Banking glance failed for %s; using technical signal: %s", ticker, exc)
+    return TechnicalEngine().generate(df, ticker, profile)
+
+
 @st.cache_data(ttl=300, show_spinner=False)
-def _snapshot(ticker: str, token: str) -> Dict[str, Any]:
+def _snapshot(ticker: str, token: str, params_version: str) -> Dict[str, Any]:
     """Return a lightweight price + single-signal snapshot for one instrument.
 
-    Cached for 5 minutes per (ticker, token) so the home board loads once and
-    survives navigation. Never raises — failures land in the ``error`` field.
+    Cached for 5 minutes per (ticker, token, params_version) so the home board
+    loads once and survives navigation. ``params_version`` is a fingerprint of
+    the active sector overrides — it is unused inside the function and exists
+    only to bust the cache when those overrides change. Never raises — failures
+    land in the ``error`` field.
     """
     snap: Dict[str, Any] = {
         "ticker": ticker,
         "name": instrument_display_name(ticker),
         "is_index": is_index(ticker),
+        "sector": get_sector(ticker),
         "ltp": None,
         "change_pct": None,
         "signal": None,
@@ -83,11 +126,14 @@ def _snapshot(ticker: str, token: str) -> Dict[str, Any]:
         if ltp is not None and open_:
             snap["change_pct"] = (ltp - open_) / open_ * 100.0
 
-        profile = get_timeframe_profile(_GLANCE_KEY)
+        # Sector-adjusted profile: gate and generate both use the effective
+        # profile so an override that widens min_bars stays consistent. The
+        # fetch still uses the base window (period/interval are never overridden).
+        profile = profile_for(ticker, get_timeframe_profile(_GLANCE_KEY))
         fetch = provider.fetch_with_metadata(
             ticker, profile.period, profile.interval, instrument_key=key)
         if fetch.ok and fetch.candle_count >= profile.min_bars:
-            result = TechnicalEngine().generate(fetch.df, ticker, profile)
+            result = _glance_signal(fetch.df, ticker, profile, token)
             snap["signal"] = result.signal
             snap["confidence"] = result.confidence
         elif fetch.error:
@@ -189,7 +235,9 @@ def render_home(token: str) -> None:
     # ── Market overview (indices) ────────────────────────────────────────────
     st.subheader("Markets")
     with st.spinner("Loading market overview…"):
-        index_snaps = [_snapshot(t, token) for t in settings.INDEX_TICKERS]
+        index_snaps = [
+            _snapshot(t, token, _OVERRIDES_VERSION) for t in settings.INDEX_TICKERS
+        ]
     index_cols = st.columns(len(index_snaps) or 1)
     for col, snap in zip(index_cols, index_snaps):
         with col:
@@ -197,17 +245,27 @@ def render_home(token: str) -> None:
 
     st.divider()
 
-    # ── Watchlist grid (equities) ────────────────────────────────────────────
+    # ── Watchlist grouped by sector ──────────────────────────────────────────
     st.subheader("Your watchlist")
+    groups = equities_by_sector()
     with st.spinner("Loading watchlist…"):
-        eq_snaps = [_snapshot(t, token) for t in settings.DEFAULT_TICKERS]
+        snaps_by_ticker = {
+            t: _snapshot(t, token, _OVERRIDES_VERSION)
+            for tickers in groups.values()
+            for t in tickers
+        }
 
     per_row = 4
-    for start in range(0, len(eq_snaps), per_row):
-        row = eq_snaps[start:start + per_row]
-        cols = st.columns(per_row)
-        for col, snap in zip(cols, row):
-            with col:
-                _render_card(snap)
+    for sector, tickers in groups.items():
+        # Single-stock sectors (Energy, Finance, Infrastructure) render as a
+        # one-card section for now.
+        st.markdown(f"#### {sector}")
+        sector_snaps = [snaps_by_ticker[t] for t in tickers]
+        for start in range(0, len(sector_snaps), per_row):
+            row = sector_snaps[start:start + per_row]
+            cols = st.columns(per_row)
+            for col, snap in zip(cols, row):
+                with col:
+                    _render_card(snap)
 
     st.caption("Data via Upstox · prices/signals cached for 5 min")

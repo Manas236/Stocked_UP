@@ -8,7 +8,8 @@ precedence over the defaults defined in the Settings dataclass.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass, field, fields, replace
 from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
@@ -88,6 +89,10 @@ class InstrumentSpec:
             spacing-insensitive). The bare equity symbol (ticker without the
             ``.NS`` suffix) is always accepted automatically and need not be
             listed here.
+        sector: Industry sector for equities, e.g. ``"Banking"`` or ``"IT"``.
+            Drives the sector grouping on the home grid and the per-sector
+            prediction-parameter overrides (see ``profile_for``). ``None`` for
+            indices and any equity left untagged.
     """
 
     ticker: str
@@ -95,6 +100,7 @@ class InstrumentSpec:
     instrument_key: str
     asset_type: str
     aliases: tuple = ()
+    sector: Optional[str] = None
 
 
 # ── Instrument registry ──────────────────────────────────────────────────────
@@ -129,30 +135,67 @@ INSTRUMENT_REGISTRY: List[InstrumentSpec] = [
         aliases=("next 50", "nifty junior", "junior nifty"),
     ),
     # ── Equities (NSE) ───────────────────────────────────────────────────────
-    InstrumentSpec("RELIANCE.NS", "Reliance Industries", "NSE_EQ|INE002A01018", "equity"),
+    InstrumentSpec("RELIANCE.NS", "Reliance Industries", "NSE_EQ|INE002A01018", "equity",
+                   sector="Energy"),
     InstrumentSpec("TCS.NS", "Tata Consultancy Services", "NSE_EQ|INE467B01029", "equity",
-                   aliases=("tata consultancy",)),
+                   aliases=("tata consultancy",), sector="IT"),
     InstrumentSpec("INFY.NS", "Infosys", "NSE_EQ|INE009A01021", "equity",
-                   aliases=("infosys",)),
+                   aliases=("infosys",), sector="IT"),
     InstrumentSpec("HDFCBANK.NS", "HDFC Bank", "NSE_EQ|INE040A01034", "equity",
-                   aliases=("hdfc bank", "hdfc")),
+                   aliases=("hdfc bank", "hdfc"), sector="Banking"),
     InstrumentSpec("ICICIBANK.NS", "ICICI Bank", "NSE_EQ|INE090A01021", "equity",
-                   aliases=("icici bank", "icici")),
+                   aliases=("icici bank", "icici"), sector="Banking"),
     InstrumentSpec("SBIN.NS", "State Bank of India", "NSE_EQ|INE062A01020", "equity",
-                   aliases=("sbi", "state bank")),
+                   aliases=("sbi", "state bank"), sector="Banking"),
     InstrumentSpec("AXISBANK.NS", "Axis Bank", "NSE_EQ|INE238A01034", "equity",
-                   aliases=("axis bank", "axis")),
+                   aliases=("axis bank", "axis"), sector="Banking"),
     InstrumentSpec("KOTAKBANK.NS", "Kotak Mahindra Bank", "NSE_EQ|INE237A01036", "equity",
-                   aliases=("kotak bank", "kotak")),
+                   aliases=("kotak bank", "kotak"), sector="Banking"),
     InstrumentSpec("LT.NS", "Larsen & Toubro", "NSE_EQ|INE018A01030", "equity",
-                   aliases=("larsen", "larsen and toubro", "l&t")),
+                   aliases=("larsen", "larsen and toubro", "l&t"), sector="Infrastructure"),
     InstrumentSpec("BAJFINANCE.NS", "Bajaj Finance", "NSE_EQ|INE296A01032", "equity",
-                   aliases=("bajaj finance",)),
+                   aliases=("bajaj finance",), sector="Finance"),
     InstrumentSpec("HINDUNILVR.NS", "Hindustan Unilever", "NSE_EQ|INE030A01027", "equity",
-                   aliases=("hul", "hindustan unilever")),
-    InstrumentSpec("ITC.NS", "ITC", "NSE_EQ|INE154A01025", "equity"),
-    InstrumentSpec("WIPRO.NS", "Wipro", "NSE_EQ|INE075A01022", "equity"),
+                   aliases=("hul", "hindustan unilever"), sector="FMCG"),
+    InstrumentSpec("ITC.NS", "ITC", "NSE_EQ|INE154A01025", "equity", sector="FMCG"),
+    InstrumentSpec("WIPRO.NS", "Wipro", "NSE_EQ|INE075A01022", "equity", sector="IT"),
 ]
+
+
+# ── Sector grouping & per-sector prediction overrides ────────────────────────
+# Display order for the sector sections on the home watchlist. Sectors present
+# in the registry but absent here are appended alphabetically; untagged equities
+# fall into a trailing "Other" bucket (see ``equities_by_sector``).
+SECTOR_ORDER: List[str] = ["Banking", "IT", "Energy", "FMCG", "Finance", "Infrastructure"]
+
+# Per-sector overrides applied on top of a TimeframeProfile by ``profile_for``
+# immediately before the engine runs. Only indicator look-backs, band settings,
+# and the HOLD-confidence cutoff may be overridden — NEVER ``period``/``interval``
+# (the data window stays per-timeframe so the fetch is identical to the base).
+#
+# Kept DELIBERATELY MINIMAL: one sector, one knob. Tune and backtest a single
+# parameter at a time so any change in prediction behaviour is attributable to
+# it. The remaining sectors are commented templates showing the shape — do not
+# widen this set without a backtest to justify each value.
+SECTOR_PARAMETER_OVERRIDES: Dict[str, Dict[str, float]] = {
+    "Banking": {"hold_confidence": 0.50},
+    # "IT":             {"hold_confidence": 0.55},
+    # "Energy":         {"rsi_overbought": 75.0},
+    # "FMCG":           {"hold_confidence": 0.60},
+    # "Finance":        {"hold_confidence": 0.55},
+    # "Infrastructure": {"rsi_oversold": 35.0},
+}
+
+
+# ── Banking module feature flag ──────────────────────────────────────────────
+# Master switch for the self-contained banking module (the ``banking/`` package).
+# When ``False`` the app behaves EXACTLY as it does today: no banking signal
+# overlays and no banking detail view — every banking dispatch site falls
+# through to the generic path. When ``True``, any instrument whose bare symbol
+# appears in ``banking/fundamentals_cache.csv`` is routed through
+# ``banking.signals`` (home-board glance signal + detail signal) and
+# ``banking.visuals`` (detail view). Nothing else changes.
+BANKING_MODULE_ENABLED: bool = True
 
 
 @dataclass(frozen=True)
@@ -426,6 +469,104 @@ def is_index(ticker: str) -> bool:
     """Return ``True`` when *ticker* is a known index (vs. an equity)."""
     spec = _REGISTRY_BY_TICKER.get(ticker)
     return spec is not None and spec.asset_type == "index"
+
+
+def get_sector(ticker: str) -> Optional[str]:
+    """Return the sector tag for *ticker*, or ``None`` if unknown/untagged."""
+    spec = _REGISTRY_BY_TICKER.get(ticker)
+    return spec.sector if spec else None
+
+
+def equities_by_sector() -> "OrderedDict[str, List[str]]":
+    """Group watchlist equities by sector for the home grid.
+
+    Returns an ordered mapping ``sector -> [ticker, ...]`` following
+    ``SECTOR_ORDER`` first, then any sectors found in the registry but not listed
+    there (alphabetically), and finally an ``"Other"`` bucket for equities with
+    no sector tag. Indices are excluded — they render in the Markets strip.
+    """
+    equities = [s for s in INSTRUMENT_REGISTRY if s.asset_type == "equity"]
+
+    def bucket(sector: Optional[str]) -> str:
+        return sector if sector else "Other"
+
+    present = {bucket(s.sector) for s in equities}
+    extras = sorted(present - set(SECTOR_ORDER) - {"Other"})
+    ordered = [s for s in SECTOR_ORDER if s in present] + extras
+    if "Other" in present:
+        ordered.append("Other")
+
+    groups: "OrderedDict[str, List[str]]" = OrderedDict()
+    for sector in ordered:
+        groups[sector] = [s.ticker for s in equities if bucket(s.sector) == sector]
+    return groups
+
+
+def profile_for(ticker: str, base_profile: TimeframeProfile) -> TimeframeProfile:
+    """Return *base_profile* adjusted by *ticker*'s sector parameter overrides.
+
+    Resolves the instrument's sector and applies ``SECTOR_PARAMETER_OVERRIDES``
+    on top of the supplied timeframe profile. Only indicator look-backs, band
+    settings, and the HOLD-confidence cutoff are ever changed — the data window
+    (``period``/``interval``) is deliberately left untouched so the provider
+    fetch is identical to the base profile and only the indicator maths shifts
+    per sector.
+
+    The function is pure (no I/O, no logging) and fails loud rather than emitting
+    a structurally invalid profile.
+
+    Args:
+        ticker: Canonical symbol, e.g. ``"HDFCBANK.NS"``.
+        base_profile: The timeframe profile to adjust.
+
+    Returns:
+        ``base_profile`` itself (same identity) when *ticker* has no sector or
+        its sector defines no overrides; otherwise a new, validated profile with
+        the overrides applied.
+
+    Raises:
+        ValueError: If an override names an unknown field, tries to change the
+            data window, or yields moving-average windows whose short >= long.
+    """
+    sector = get_sector(ticker)
+    overrides = SECTOR_PARAMETER_OVERRIDES.get(sector, {}) if sector else {}
+    if not overrides:
+        return base_profile
+
+    valid_fields = {f.name for f in fields(TimeframeProfile)}
+    unknown = set(overrides) - valid_fields
+    if unknown:
+        raise ValueError(
+            f"Sector '{sector}' overrides unknown TimeframeProfile field(s): "
+            f"{sorted(unknown)}."
+        )
+    if {"period", "interval"} & set(overrides):
+        raise ValueError(
+            f"Sector '{sector}' must not override the data window "
+            f"(period/interval); only indicator parameters may differ."
+        )
+
+    merged = replace(base_profile, **overrides)
+
+    # The engine assumes min_bars >= sma_long so the long SMA is defined on the
+    # last row; bump min_bars when an override widens the long window.
+    if merged.sma_long > merged.min_bars:
+        merged = replace(merged, min_bars=merged.sma_long)
+
+    # Crossovers are meaningless when short >= long; fail loud rather than emit
+    # silently inverted signals.
+    if merged.sma_short >= merged.sma_long:
+        raise ValueError(
+            f"Sector '{sector}' override gives sma_short ({merged.sma_short}) "
+            f">= sma_long ({merged.sma_long})."
+        )
+    if merged.ema_short >= merged.ema_long:
+        raise ValueError(
+            f"Sector '{sector}' override gives ema_short ({merged.ema_short}) "
+            f">= ema_long ({merged.ema_long})."
+        )
+
+    return merged
 
 
 # ── Provider policy ─────────────────────────────────────────────────────────

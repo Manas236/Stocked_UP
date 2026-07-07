@@ -1,0 +1,30 @@
+# Banking fundamentals cache — hand-maintained, one row per (symbol, quarter).
+# 'verified' MUST be true for a row's metrics to shape the banking signal.
+#
+# Filled 2026-07-02 from published quarterly results (Q3 FY26 = quarter ended
+# 2025-12-31, Q4 FY26 = quarter ended 2026-03-31), via bank press releases and
+# financial-press coverage of the results. Blank cells mean the figure was not
+# unambiguously disclosed/found — consumers treat blanks as "unknown" and skip
+# that metric. Notes:
+#  - HDFCBANK NIM is on total assets (3.35 -> 3.38); RoA/RoE/PCR/cost-income for
+#    Q3 FY26 were not in the coverage used, left blank.
+#  - SBIN Q4 NIM (3.03) and RoA/RoE (1.12/18.57) are FY26 domestic/full-year
+#    figures from the results coverage; Q3 GNPA (2.15) is as reported by the
+#    Q3 coverage — spot-check against SBI's own press release if it matters.
+#  - KOTAKBANK Q4 CASA (43.3) is derived from disclosed CASA deposits /
+#    total deposits (247,724 / 572,456 cr); CAR (23.0) is consolidated.
+#  - AXISBANK Q3 PCR omitted (only the 146% aggregate coverage figure was
+#    disclosed, which is not the plain specific-PCR this column expects).
+#  - Slippage rate and repo-linked loan share are rarely disclosed on a
+#    comparable basis and are left blank throughout.
+symbol,as_of_date,nim_pct,casa_ratio_pct,deposit_growth_yoy_pct,credit_growth_yoy_pct,gnpa_pct,nnpa_pct,slippage_rate_pct,pcr_pct,roa_pct,roe_pct,car_pct,cet1_pct,cost_to_income_pct,repo_linked_loan_share_pct,verified
+HDFCBANK,2025-12-31,3.35,33.6,11.5,9.0,1.24,0.42,,,,,19.9,17.4,,,true
+HDFCBANK,2026-03-31,3.38,34.1,14.4,12.0,1.15,0.38,,67.0,1.96,14.1,19.7,17.3,39.9,,true
+ICICIBANK,2025-12-31,4.30,39.0,9.2,11.5,1.53,0.37,,75.4,,,17.34,16.46,,,true
+ICICIBANK,2026-03-31,4.32,38.6,11.4,15.8,1.40,0.33,,75.8,,,17.18,16.35,,,true
+SBIN,2025-12-31,3.36,39.13,9.02,15.14,2.15,0.39,,75.54,1.19,,14.05,10.99,,,true
+SBIN,2026-03-31,3.03,39.46,11.03,16.87,1.49,0.39,,74.36,1.12,18.57,15.40,12.29,,,true
+AXISBANK,2025-12-31,3.64,39.0,15.0,14.0,1.40,0.42,,,1.45,,,,,,true
+AXISBANK,2026-03-31,3.62,,14.0,19.0,1.23,0.37,,70.0,,,16.42,14.38,,,true
+KOTAKBANK,2025-12-31,4.54,41.3,15.0,16.0,1.30,0.31,,,1.89,,,,,,true
+KOTAKBANK,2026-03-31,4.67,43.3,14.7,16.2,1.20,0.25,,79.0,,11.92,23.0,,,,true

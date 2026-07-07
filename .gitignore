@@ -42,6 +42,9 @@ htmlcov/
 # Upstox instrument master (regenerated on demand) and scratch outputs.
 data/instruments_cache.json
 broken_images_*.txt
+# Banking session-history logs (accumulated per run from NSE/RBI fetches).
+banking/gsec_history.csv
+banking/fii_dii_history.csv
 
 # ── IDEs ──────────────────────────────────────────────────────────────
 .idea/
