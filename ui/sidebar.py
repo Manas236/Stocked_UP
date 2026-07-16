@@ -35,12 +35,16 @@ def _render_instrument_switcher() -> None:
 
     all_tickers = settings.INDEX_TICKERS + settings.DEFAULT_TICKERS
     current = st.session_state.get("active_ticker", all_tickers[0])
-    index = all_tickers.index(current) if current in all_tickers else 0
+    # A searched instrument (e.g. YESBANK.NS) won't be in the curated list. Show
+    # it as the selected option anyway, so the selectbox can faithfully represent
+    # the active ticker — otherwise it falls back to index 0 (NIFTY 50), and the
+    # ``choice != current`` guard below misfires and bounces the user there.
+    options = all_tickers if current in all_tickers else [current] + all_tickers
 
     choice = st.selectbox(
         "Quick-select",
-        all_tickers,
-        index=index,
+        options,
+        index=options.index(current),
         format_func=lambda t: f"{instrument_display_name(t)} · {t}",
         help="Indices and watchlist equities. Type below to search anything else.",
     )

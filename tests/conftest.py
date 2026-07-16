@@ -21,14 +21,14 @@ os.environ["UPSTOX_ANALYTICS_TOKEN"] = ""
 
 
 @pytest.fixture(autouse=True)
-def _offline_banking_sources(monkeypatch: pytest.MonkeyPatch):
-    """Degrade the live NSE/RBI banking fetchers to skips for the whole suite.
+def _offline_sector_sources(monkeypatch: pytest.MonkeyPatch):
+    """Degrade the live NSE/RBI/data.gov.in sector fetchers to skips suite-wide.
 
     These sources hit real public APIs at runtime; in tests they must behave
     like the no-network case (a recorded skip). Tests exercising the
     overlay/panel success paths inject ``SourceResult`` envelopes directly.
-    Patched in both ``banking.data_sources`` and ``banking.signals`` (the
-    latter binds the names at import).
+    Patched in both each ``*.data_sources`` module and its ``*.signals``
+    consumer (the latter binds the names at import).
     """
     from banking.data_sources import SourceResult
 
@@ -44,5 +44,13 @@ def _offline_banking_sources(monkeypatch: pytest.MonkeyPatch):
             ("fetch_banknifty_pcr", "Bank Nifty F&O PCR"),
             ("fetch_gsec_10y_yield", "10Y G-Sec yield"),
             ("fetch_policy_rates", "RBI policy rates (repo/CRR)"),
+        ):
+            monkeypatch.setattr(f"{module}.{func}", _skip(source_name), raising=False)
+
+    for module in ("fmcg.data_sources", "fmcg.signals"):
+        for func, source_name in (
+            ("fetch_fii_dii_flows", "FII/DII net flows"),
+            ("fetch_cpi_inflation", "CPI inflation"),
+            ("fetch_usdinr_rate", "USD/INR rate"),
         ):
             monkeypatch.setattr(f"{module}.{func}", _skip(source_name), raising=False)

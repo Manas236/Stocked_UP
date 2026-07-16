@@ -15,3 +15,9 @@ requests>=2.31,<3.0
 # overlays (10Y G-Sec direction, repo/CRR) never produce data. The FII/DII and
 # Bank Nifty PCR fetches use NSE's public APIs via `requests` directly.
 jugaad-data>=0.26,<1.0   # RBI 10Y G-Sec yield + policy rates (repo/CRR)
+
+# ── FMCG module ───────────────────────────────────────────────────────────────
+# No additional dependencies: NIFTY FMCG candles use the Upstox pipeline,
+# FII/DII reuses the banking fetcher (NSE public API via `requests`), USD/INR
+# uses the RBI homepage via `jugaad-data` above, and CPI uses data.gov.in via
+# `requests` (free API key: DATA_GOV_IN_API_KEY + DATA_GOV_IN_CPI_RESOURCE).

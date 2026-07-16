@@ -1,0 +1,32 @@
+# FMCG fundamentals cache — hand-maintained, one row per (symbol, quarter).
+# 'verified' MUST be true for a row's metrics to shape the FMCG signal.
+#
+# Filled 2026-07-15 from published quarterly results (Q3 FY26 = quarter ended
+# 2025-12-31, Q4 FY26 = quarter ended 2026-03-31), via company press releases
+# and financial-press coverage of the results. Blank cells mean the figure was
+# not unambiguously disclosed/found — consumers treat blanks as "unknown" and
+# skip that metric. Notes:
+#  - HINDUNILVR: Q3 UVG 4%, revenue +6% YoY, EBITDA margin 23.3%; Q4 UVG 6%
+#    (best in 12 quarters), revenue +8%, EBITDA margin 23.7%.
+#  - ITC: Q4 consolidated revenue +16.9% YoY (cigarettes +29.5% around the
+#    Feb-2026 tax change; FMCG-others +15.4%). Company-level Q4 EBITDA margin
+#    and comparable volume growth were not disclosed in the coverage used.
+#  - NESTLEIND: Q4 revenue +23% YoY, EBITDA margin 26.3%; "double-digit" volume
+#    growth was not a precise figure, left blank.
+#  - BRITANNIA: Q4 revenue +6.5% YoY, EBITDA margin 18.54%.
+#  - DABUR: Q4 revenue +7.3% YoY; EBITDA margin 15.2 derived from disclosed
+#    EBITDA (462 cr) / revenue (3,038 cr).
+#  - MARICO: Q4 revenue +22% YoY, India UVG 9%, EBITDA margin 15.63%.
+#  - TATACONSUM: Q4 revenue +18% YoY, EBITDA margin 14.6%; volume growth 16 is
+#    the INDIA business figure (group not disclosed) — spot-check if it matters.
+#  - Gross margin, A&P % of sales, and RoCE/RoE are rarely disclosed per
+#    quarter on a comparable basis and are left blank throughout.
+symbol,as_of_date,volume_growth_pct,revenue_growth_yoy_pct,gross_margin_pct,ebitda_margin_pct,ad_spend_pct,roce_pct,roe_pct,verified
+HINDUNILVR,2025-12-31,4.0,6.0,,23.3,,,,true
+HINDUNILVR,2026-03-31,6.0,8.0,,23.7,,,,true
+ITC,2026-03-31,,16.9,,,,,,true
+NESTLEIND,2026-03-31,,23.0,,26.3,,,,true
+BRITANNIA,2026-03-31,,6.5,,18.54,,,,true
+DABUR,2026-03-31,,7.3,,15.2,,,,true
+MARICO,2026-03-31,9.0,22.0,,15.63,,,,true
+TATACONSUM,2026-03-31,16.0,18.0,,14.6,,,,true

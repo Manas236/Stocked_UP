@@ -29,6 +29,7 @@ from banking.signals import signal_for as banking_signal_for
 from banking.visuals import Panel, render_panels
 from config.settings import (
     BANKING_MODULE_ENABLED,
+    FMCG_MODULE_ENABLED,
     TimeframeProfile,
     get_sector,
     get_timeframe_profile,
@@ -39,6 +40,10 @@ from config.settings import (
 )
 from data import instrument_master
 from data.symbol_resolver import resolve
+from fmcg.routing import is_fmcg_symbol
+from fmcg.signals import FMCGSignalResult, generate_fmcg_signal
+from fmcg.signals import signal_for as fmcg_signal_for
+from fmcg.visuals import render_panels as render_fmcg_panels
 from data.upstox_provider import UpstoxFetchResult, UpstoxProvider
 from indicators.momentum import calculate_rsi
 from indicators.trend import calculate_macd, calculate_sma
@@ -182,10 +187,11 @@ def _detail_signal(
 ) -> RecommendationResult:
     """Return the per-timeframe signal for the detail view.
 
-    The banking dispatch branch for the detail page: banking symbols (flag on)
-    resolve through :func:`banking.signals.signal_for` - matching the home glance
-    card - while everything else uses the base technical engine. A banking
-    failure degrades to the technical signal so a card is never blanked.
+    The sector dispatch branches for the detail page: banking/FMCG symbols
+    (flag on) resolve through their module's ``signal_for`` - matching the home
+    glance card - while everything else uses the base technical engine. A
+    sector-module failure degrades to the technical signal so a card is never
+    blanked.
     """
     if BANKING_MODULE_ENABLED and is_banking_symbol(ticker):
         try:
@@ -195,21 +201,31 @@ def _detail_signal(
                 "Banking detail signal failed for %s [%s]; using technical: %s",
                 ticker, profile.label, exc,
             )
+    if FMCG_MODULE_ENABLED and is_fmcg_symbol(ticker):
+        try:
+            return fmcg_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning(
+                "FMCG detail signal failed for %s [%s]; using technical: %s",
+                ticker, profile.label, exc,
+            )
     return engine.generate(df, ticker, profile)
 
 
-def _render_banking_diagnostics(bundle: BankingSignalResult, panels: List[Panel]) -> None:
-    """Render the banking audit trail (banks only, diagnostics mode).
+def _render_sector_diagnostics(bundle, panels: List[Panel], *, label: str) -> None:
+    """Render a sector module's audit trail (diagnostics mode).
 
+    Works for any sector bundle carrying ``base_signal`` / ``base_confidence`` /
+    ``result`` / ``overlays`` / ``sources`` (banking and FMCG share the shape).
     Mirrors the existing "show exactly what we got, hide nothing" spirit: each
     data source used vs skipped (+reason/freshness), each overlay applied vs
     skipped (+reason), the base-vs-final signal, and each panel rendered real vs
     placeholder.
     """
-    st.subheader("Banking overlays - diagnostics")
+    st.subheader(f"{label} overlays - diagnostics")
     st.caption(
         f"Base technical: **{bundle.base_signal}** ({bundle.base_confidence * 100:.0f}%)"
-        f"  ->  Final banking: **{bundle.result.signal}** ({bundle.result.confidence * 100:.0f}%)"
+        f"  ->  Final {label.lower()}: **{bundle.result.signal}** ({bundle.result.confidence * 100:.0f}%)"
     )
 
     st.markdown("**Data sources** (used vs skipped)")
@@ -281,10 +297,12 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
     provider = UpstoxProvider(api_token=settings.UPSTOX_ANALYTICS_TOKEN)
     engine = TechnicalEngine()
     token = settings.UPSTOX_ANALYTICS_TOKEN
-    # The single detail-view dispatch decision: route banks through the banking
-    # module only when the feature flag is on. False => every branch below is the
-    # generic path, byte-for-byte as before.
+    # The detail-view dispatch decisions: route banks / FMCG stocks through
+    # their sector module only when the feature flag is on. Both False => every
+    # branch below is the generic path, byte-for-byte as before. The universes
+    # are disjoint (each is its own fundamentals cache), so at most one fires.
     use_banking = BANKING_MODULE_ENABLED and is_banking_symbol(ticker)
+    use_fmcg = FMCG_MODULE_ENABLED and is_fmcg_symbol(ticker)
 
     # Resolve once to the authoritative Upstox key for every fetch below.
     res = resolve(ticker)
@@ -424,7 +442,34 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
                 show_bollinger=config["show_bollinger"],
             )
             if show_debug:
-                _render_banking_diagnostics(bundle, panels)
+                _render_sector_diagnostics(bundle, panels, label="Banking")
+            st.subheader(f"Indicator readings · {chart_profile.label}")
+            if chart_run.result is not None:
+                render_indicator_table(chart_run.result.indicator_values)
+            else:
+                st.info("No indicator values to display for this timeframe.")
+            return
+
+    # ── FMCG detail panels (flag-gated) ──────────────────────────────────────────
+    # Same shape as the banking block above: swap ONLY the chart-panel region
+    # for the 11-panel FMCG view; any failure degrades to the generic charts.
+    if use_fmcg:
+        fmcg_bundle: Optional[FMCGSignalResult] = None
+        try:
+            eff_chart_profile = profile_for(ticker, chart_profile)
+            fmcg_bundle = generate_fmcg_signal(df_chart, ticker, eff_chart_profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - fall back to the generic charts
+            logger.warning(
+                "FMCG panels failed for %s [%s]; using generic charts: %s",
+                ticker, chart_profile.label, exc,
+            )
+        if fmcg_bundle is not None:
+            panels = render_fmcg_panels(
+                fmcg_bundle, df_chart, chart_profile=chart_profile,
+                show_bollinger=config["show_bollinger"],
+            )
+            if show_debug:
+                _render_sector_diagnostics(fmcg_bundle, panels, label="FMCG")
             st.subheader(f"Indicator readings · {chart_profile.label}")
             if chart_run.result is not None:
                 render_indicator_table(chart_run.result.indicator_values)
@@ -512,6 +557,14 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
 if __name__ == "__main__":
     main()
 else:
-    # Streamlit re-executes the module top-level on every interaction;
-    # calling main() at module scope ensures the app runs in both modes.
-    main()
+    # Streamlit *may* exec this module under a non-``__main__`` name in some
+    # run modes, so we still call ``main()`` at module scope — but ONLY when a
+    # real Streamlit ScriptRunner is driving us. On a bare ``import app`` (the
+    # test suite, tooling) there is no script-run context, and running main()
+    # there would render sidebar widgets in "bare mode", leaking Streamlit's
+    # global form/DeltaGenerator state into later AppTest runs. Guarding on the
+    # context keeps imports side-effect-free without changing `streamlit run`.
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    if get_script_run_ctx() is not None:
+        main()

@@ -134,6 +134,10 @@ INSTRUMENT_REGISTRY: List[InstrumentSpec] = [
         "NIFTY NEXT 50", "Nifty Next 50", "NSE_INDEX|Nifty Next 50", "index",
         aliases=("next 50", "nifty junior", "junior nifty"),
     ),
+    InstrumentSpec(
+        "NIFTY FMCG", "Nifty FMCG", "NSE_INDEX|Nifty FMCG", "index",
+        aliases=("nifty fmcg", "fmcg index", "fmcg nifty"),
+    ),
     # ── Equities (NSE) ───────────────────────────────────────────────────────
     InstrumentSpec("RELIANCE.NS", "Reliance Industries", "NSE_EQ|INE002A01018", "equity",
                    sector="Energy"),
@@ -158,6 +162,18 @@ INSTRUMENT_REGISTRY: List[InstrumentSpec] = [
     InstrumentSpec("HINDUNILVR.NS", "Hindustan Unilever", "NSE_EQ|INE030A01027", "equity",
                    aliases=("hul", "hindustan unilever"), sector="FMCG"),
     InstrumentSpec("ITC.NS", "ITC", "NSE_EQ|INE154A01025", "equity", sector="FMCG"),
+    # FMCG additions (ISINs are best-known at add time; the instrument master's
+    # authoritative key overrides these at resolve time, see symbol_resolver).
+    InstrumentSpec("NESTLEIND.NS", "Nestle India", "NSE_EQ|INE239A01024", "equity",
+                   aliases=("nestle", "nestle india"), sector="FMCG"),
+    InstrumentSpec("BRITANNIA.NS", "Britannia Industries", "NSE_EQ|INE216A01030", "equity",
+                   aliases=("britannia",), sector="FMCG"),
+    InstrumentSpec("DABUR.NS", "Dabur India", "NSE_EQ|INE016A01026", "equity",
+                   aliases=("dabur",), sector="FMCG"),
+    InstrumentSpec("MARICO.NS", "Marico", "NSE_EQ|INE196A01026", "equity",
+                   aliases=("marico",), sector="FMCG"),
+    InstrumentSpec("TATACONSUM.NS", "Tata Consumer Products", "NSE_EQ|INE192A01025", "equity",
+                   aliases=("tata consumer", "tata consumer products", "tcpl"), sector="FMCG"),
     InstrumentSpec("WIPRO.NS", "Wipro", "NSE_EQ|INE075A01022", "equity", sector="IT"),
 ]
 
@@ -196,6 +212,17 @@ SECTOR_PARAMETER_OVERRIDES: Dict[str, Dict[str, float]] = {
 # ``banking.signals`` (home-board glance signal + detail signal) and
 # ``banking.visuals`` (detail view). Nothing else changes.
 BANKING_MODULE_ENABLED: bool = True
+
+
+# ── FMCG module feature flag ─────────────────────────────────────────────────
+# Master switch for the self-contained FMCG module (the ``fmcg/`` package),
+# mirroring the banking flag above. When ``False`` the app behaves exactly as
+# without the module: no FMCG signal overlays and no FMCG detail view — every
+# FMCG dispatch site falls through to the generic path. When ``True``, any
+# instrument whose bare symbol appears in ``fmcg/fundamentals_cache.csv`` is
+# routed through ``fmcg.signals`` (home-board glance signal + detail signal)
+# and ``fmcg.visuals`` (detail view). Nothing else changes.
+FMCG_MODULE_ENABLED: bool = True
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,7 @@ from banking.routing import is_banking_symbol
 from banking.signals import signal_for as banking_signal_for
 from config.settings import (
     BANKING_MODULE_ENABLED,
+    FMCG_MODULE_ENABLED,
     SECTOR_PARAMETER_OVERRIDES,
     TimeframeProfile,
     equities_by_sector,
@@ -41,6 +42,8 @@ from config.settings import (
 )
 from data.symbol_resolver import resolve
 from data.upstox_provider import UpstoxProvider
+from fmcg.routing import is_fmcg_symbol
+from fmcg.signals import signal_for as fmcg_signal_for
 from recommendations.base_engine import RecommendationResult
 from recommendations.technical_engine import TechnicalEngine
 from utils.logger import get_logger
@@ -76,18 +79,24 @@ def _glance_signal(
 ) -> RecommendationResult:
     """Return the glance signal for a home card.
 
-    The single banking dispatch branch for the home board: when the banking
-    module is enabled and *ticker* is a banking symbol, the signal is resolved
-    through :func:`banking.signals.signal_for` (so the board card agrees with the
-    banking detail view); otherwise the base :class:`TechnicalEngine` is used,
-    exactly as before. A banking failure is caught and degraded to the technical
-    signal so a bank can never blank its card.
+    The sector dispatch branches for the home board: when a sector module is
+    enabled and *ticker* belongs to its universe, the signal is resolved through
+    that module's ``signal_for`` (so the board card agrees with the sector
+    detail view); otherwise the base :class:`TechnicalEngine` is used, exactly
+    as before. The universes are disjoint, so at most one branch fires. A
+    sector-module failure is caught and degraded to the technical signal so a
+    card can never blank.
     """
     if BANKING_MODULE_ENABLED and is_banking_symbol(ticker):
         try:
             return banking_signal_for(df, ticker, profile, token=token)
         except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
             logger.warning("Banking glance failed for %s; using technical signal: %s", ticker, exc)
+    if FMCG_MODULE_ENABLED and is_fmcg_symbol(ticker):
+        try:
+            return fmcg_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning("FMCG glance failed for %s; using technical signal: %s", ticker, exc)
     return TechnicalEngine().generate(df, ticker, profile)
 
 
