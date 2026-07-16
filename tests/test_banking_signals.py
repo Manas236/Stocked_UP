@@ -25,15 +25,18 @@ import pytest
 from banking.data_sources import BankFundamentals, SourceResult
 from banking.signals import (
     OverlayOutcome,
-    _apply_overlays,
     _asset_quality_overlay,
     _franchise_overlay,
     generate_banking_signal,
     signal_for,
 )
-from config.settings import get_timeframe_profile
+from config.settings import get_timeframe_profile, settings
 from recommendations.base_engine import RecommendationResult
+from recommendations.overlay_voting import apply_risk_veto, build_votes
 from recommendations.technical_engine import TechnicalEngine
+
+# Vote-weight map the voter model scores overlays with.
+WEIGHTS = settings.OVERLAY_VOTE_WEIGHTS
 
 _N_ROWS = 200
 _NUMERIC_FIELDS = (
@@ -144,45 +147,51 @@ def test_unverified_fundamentals_are_ignored() -> None:
     assert "unverified" in aq.detail.lower()
 
 
-def test_verified_deteriorating_asset_quality_downgrades_buy() -> None:
-    """A verified deteriorating row gates a technical BUY down to HOLD."""
+def test_verified_deteriorating_asset_quality_vetoes_buy() -> None:
+    """A verified deteriorating row is a one-way veto: it caps a BUY to HOLD,
+    casts no SELL vote, and leaves a SELL/HOLD untouched (hybrid risk-guard)."""
     aq = _asset_quality_overlay(_fund(verified=True, gnpa_pct=8.0, pcr_pct=40.0))
     assert aq.available is True and aq.hint == "deteriorating"
 
-    signal, confidence, notes = _apply_overlays("BUY", 0.9, [aq])
+    votes, vetoes, _ = build_votes([aq], WEIGHTS)
+    assert votes == []           # risk guard never manufactures a SELL vote
+    assert aq in vetoes
+
+    signal, notes = apply_risk_veto("BUY", vetoes)
     assert signal == "HOLD"
     assert aq.applied is True
-    assert 0.0 <= confidence <= 1.0
     assert any("Downgraded BUY" in n for n in notes)
 
+    # A SELL is left untouched (the guard only suppresses BUYs).
+    assert apply_risk_veto("SELL", vetoes)[0] == "SELL"
 
-def test_verified_strong_franchise_strengthens_buy() -> None:
-    """A verified strong franchise raises confidence in an existing BUY."""
+
+def test_verified_strong_franchise_votes_buy() -> None:
+    """A verified strong franchise casts a weighted BUY vote (no veto)."""
     fr = _franchise_overlay(
         _fund(verified=True, roa_pct=2.2, roe_pct=18.0, casa_ratio_pct=45.0,
               car_pct=18.0, cet1_pct=16.0, cost_to_income_pct=38.0)
     )
     assert fr.available is True and fr.hint == "strong"
 
-    signal, confidence, _ = _apply_overlays("BUY", 0.60, [fr])
-    assert signal == "BUY"
-    assert confidence > 0.60 and confidence <= 1.0
+    votes, vetoes, _ = build_votes([fr], WEIGHTS)
+    assert ("BUY", WEIGHTS["franchise"]) in votes
+    assert vetoes == []
     assert fr.applied is True
 
 
-def test_regime_gate_only_downgrades_buy_never_sell() -> None:
-    """The bearish-regime gate suppresses a BUY but leaves a SELL untouched."""
+def test_regime_is_a_symmetric_voter() -> None:
+    """Regime is now a first-class voter: bullish votes BUY, bearish votes SELL."""
+    bullish = OverlayOutcome(
+        "Bank Nifty sector regime", "regime_gate", available=True, hint="bullish",
+        detail="bullish regime",
+    )
     bearish = OverlayOutcome(
         "Bank Nifty sector regime", "regime_gate", available=True, hint="bearish",
         detail="bearish regime",
     )
-    assert _apply_overlays("BUY", 0.8, [bearish])[0] == "HOLD"
-
-    bearish2 = OverlayOutcome(
-        "Bank Nifty sector regime", "regime_gate", available=True, hint="bearish",
-        detail="bearish regime",
-    )
-    assert _apply_overlays("SELL", 0.8, [bearish2])[0] == "SELL"
+    assert ("BUY", WEIGHTS["regime_gate"]) in build_votes([bullish], WEIGHTS)[0]
+    assert ("SELL", WEIGHTS["regime_gate"]) in build_votes([bearish], WEIGHTS)[0]
 
 
 # ── (3) Trend deltas across verified quarters (Step 3.5) ─────────────────────
@@ -194,13 +203,15 @@ def test_trend_deteriorating_vetoes_buy() -> None:
         _rec("2025-03-31", gnpa_pct=4.0, pcr_pct=70.0),  # GNPA up, PCR down = worse
     ]))
     assert aq.available and aq.raw["mode"] == "trend" and aq.hint == "deteriorating"
-    signal, _, notes = _apply_overlays("BUY", 0.9, [aq])
+    votes, vetoes, _ = build_votes([aq], WEIGHTS)
+    assert votes == [] and aq in vetoes
+    signal, notes = apply_risk_veto("BUY", vetoes)
     assert signal == "HOLD"
     assert any("Downgraded BUY" in n for n in notes)
 
 
-def test_trend_improving_strengthens_but_never_creates_buy() -> None:
-    """Improving asset-quality trend strengthens a BUY but never lifts a HOLD."""
+def test_trend_improving_votes_buy() -> None:
+    """An improving asset-quality trend now casts a BUY vote (voter model)."""
     hist = _history([
         _rec("2024-12-31", gnpa_pct=4.0, pcr_pct=68.0),
         _rec("2025-03-31", gnpa_pct=3.0, pcr_pct=72.0),  # GNPA down, PCR up = better
@@ -208,11 +219,10 @@ def test_trend_improving_strengthens_but_never_creates_buy() -> None:
     aq = _asset_quality_overlay(hist)
     assert aq.available and aq.raw["mode"] == "trend" and aq.hint == "improving"
 
-    # HOLD base must stay HOLD (improving fundamentals never create a BUY).
-    assert _apply_overlays("HOLD", 0.5, [_asset_quality_overlay(hist)])[0] == "HOLD"
-    # BUY base is strengthened.
-    sig_buy, conf_buy, _ = _apply_overlays("BUY", 0.60, [_asset_quality_overlay(hist)])
-    assert sig_buy == "BUY" and conf_buy > 0.60
+    votes, vetoes, _ = build_votes([aq], WEIGHTS)
+    assert ("BUY", WEIGHTS["asset_quality_gate"]) in votes  # improving => positive vote
+    assert vetoes == []
+    assert aq.applied is True
 
 
 def test_staleness_gap_falls_back_to_level() -> None:
@@ -224,18 +234,20 @@ def test_staleness_gap_falls_back_to_level() -> None:
     assert aq.raw["mode"] == "level_gap"
     assert "history gap" in aq.raw["label_note"]
     assert aq.hint == "stable"  # 4.0 < 5.0 threshold => not flagged
-    assert _apply_overlays("BUY", 0.8, [aq])[0] == "BUY"  # no veto from a level read
+    votes, vetoes, _ = build_votes([aq], WEIGHTS)
+    assert votes == [] and vetoes == []            # stable casts no vote, no veto
+    assert apply_risk_veto("BUY", vetoes)[0] == "BUY"
 
 
-def test_subthreshold_change_reads_stable_and_does_not_move_signal() -> None:
-    """A move below the noise floor is 'stable' and changes nothing."""
+def test_subthreshold_change_reads_stable_and_casts_no_vote() -> None:
+    """A move below the noise floor is 'stable' — no vote, no veto, no effect."""
     aq = _asset_quality_overlay(_history([
         _rec("2024-12-31", gnpa_pct=3.00),
         _rec("2025-03-31", gnpa_pct=3.05),  # +0.05pp < 0.10pp floor
     ]))
     assert aq.raw["mode"] == "trend" and aq.hint == "stable"
-    signal, confidence, _ = _apply_overlays("BUY", 0.80, [aq])
-    assert signal == "BUY" and confidence == pytest.approx(0.80)
+    votes, vetoes, _ = build_votes([aq], WEIGHTS)
+    assert votes == [] and vetoes == []
     assert aq.applied is False
 
 

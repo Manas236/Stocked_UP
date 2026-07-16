@@ -1,29 +1,33 @@
-"""FMCG signal engine: base technical signal + FMCG overlays.
+"""FMCG signal engine: technical sub-signals + FMCG overlay votes.
 
-This module composes - it does **not** reimplement. It runs the existing
-:class:`~recommendations.technical_engine.TechnicalEngine` to get the pure
-technical call, then applies FMCG-specific overlays that can *adjust* that
-call, and returns the EXACT same contract object
+This module composes - it does **not** reimplement. It uses
+:meth:`~recommendations.technical_engine.TechnicalEngine.build_signals` to get
+the raw technical sub-signals, then folds FMCG-specific overlays in as weighted
+**votes** scored *alongside* them through the same ``SignalScorer``, and returns
+the EXACT same contract object
 (:class:`~recommendations.base_engine.RecommendationResult`), so FMCG
 instruments list, sort, and search on the home board with no change to the
 board itself. The structure mirrors ``banking/signals.py`` one-for-one.
 
-Overlay model (deliberately transparent - readability over cleverness):
+Overlay model - the **first-class voter** model (see
+:mod:`recommendations.overlay_voting`): each available overlay casts a weighted
+vote, so fundamentals and macro context genuinely drive direction rather than
+only vetoing the technical call.
 
-* **Hard gates** can only downgrade a ``BUY`` to ``HOLD`` (never manufacture a
-  ``SELL``, never upgrade into a risk):
-    - *Nifty FMCG sector regime*: don't fire a BUY into a bearish sector regime.
-    - *Margin pressure*: a technical BUY on a company whose gross/EBITDA
-      margins are contracting (input-cost squeeze) downgrades to HOLD.
-* **Soft tilts** nudge the *confidence in the stated call* up or down:
+* **Market & growth votes** (bullish/strong -> BUY, bearish/weak -> SELL, at
+  their configured weight; neutral casts no vote):
+    - *Nifty FMCG sector regime* (bullish/bearish).
     - *Relative strength* vs NIFTY FMCG (leading/lagging the sector).
     - *FII/DII* net-flow tilt (market-wide risk appetite).
     - *CPI inflation* direction (rising = input-cost + rural-demand headwind).
     - *USD/INR* direction (weakening rupee = imported input-cost headwind:
       palm oil, crude-linked packaging).
-* **Growth & franchise** (volume growth / revenue growth / RoCE / RoE)
-  confirms or strengthens an existing directional call; it does not, by
-  itself, flip a HOLD.
+    - *Growth & franchise* (volume growth / revenue growth / RoCE / RoE).
+* **Margin pressure** keeps a hybrid **risk-guard** (the one asymmetry): a
+  *deteriorating* (contracting-margin) read is a one-way veto that only caps a
+  BUY to HOLD (never a SELL vote); an *improving* (expanding-margin) read is an
+  ordinary BUY vote. This protects the downside while still letting genuine
+  margin expansion count toward a directional call.
 
 Data trust: fundamental overlays consume a metric **only** when its row is
 ``verified`` *and* the metric is present. Unverified (seed) rows and blank
@@ -41,7 +45,7 @@ from typing import Any, Callable, List, Optional, Tuple
 import pandas as pd
 
 from banking.routing import bare_symbol
-from config.settings import TimeframeProfile, default_timeframe_profile
+from config.settings import TimeframeProfile, default_timeframe_profile, settings
 from fmcg.data_sources import (
     FMCGFundamentals,
     SourceResult,
@@ -54,16 +58,14 @@ from fmcg.data_sources import (
 )
 from indicators.trend import calculate_sma
 from recommendations.base_engine import RecommendationResult
+from recommendations.overlay_voting import apply_risk_veto, build_votes
+from recommendations.scoring import SignalScorer
 from recommendations.technical_engine import TechnicalEngine
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 # ── Tunable overlay parameters (FMCG-specific heuristics, kept local) ─────────
-# Confidence nudges applied by soft overlays, and the strengthen/confirm nudge.
-_TILT_DELTA: float = 0.05
-_FRANCHISE_DELTA: float = 0.07
-
 # Relative strength: outperformance of the stock/NIFTY-FMCG ratio over a window.
 _RS_LOOKBACK: int = 20
 _RS_THRESHOLD: float = 0.02  # ±2% over the window counts as leading/lagging
@@ -483,101 +485,23 @@ def _growth_overlay(fund: SourceResult) -> OverlayOutcome:
     return OverlayOutcome(name, cat, True, hint, detail, raw=raw)
 
 
-# ── Pipeline: apply overlay effects to the base call ─────────────────────────
+# ── Pipeline: fold overlay votes into the scorer ─────────────────────────────
 
-def _tilt_for(signal: str, hint: str) -> float:
-    """Confidence delta for a soft tilt, relative to the stated direction.
-
-    A bullish tilt raises confidence in a BUY and lowers it in a SELL (and vice
-    versa). Tilts never touch a HOLD's confidence - HOLD carries no direction to
-    reinforce, and a tilt must not fabricate one.
-    """
-    if signal == "BUY":
-        return _TILT_DELTA if hint == "bullish" else -_TILT_DELTA
-    if signal == "SELL":
-        return -_TILT_DELTA if hint == "bullish" else _TILT_DELTA
-    return 0.0
-
-
-def _growth_delta(signal: str, hint: str) -> float:
-    """Confidence delta for growth strength, relative to the stated direction."""
-    if signal == "HOLD":
-        return 0.0
-    sign = 1.0 if hint == "strong" else -1.0
-    if signal == "SELL":
-        sign = -sign  # strong growth contradicts a SELL
-    return sign * _FRANCHISE_DELTA
-
-
-def _apply_overlays(
-    base_signal: str, base_confidence: float, outcomes: List[OverlayOutcome]
-) -> Tuple[str, float, List[str]]:
-    """Fold overlay outcomes into a final ``(signal, confidence, applied_notes)``.
-
-    Order is deliberate and conservative: hard gates first (BUY->HOLD only), then
-    soft tilts, then growth strengthen - so a gated stock never has its
-    suppressed direction revived by a later tilt. Each overlay that actually
-    moves the call is marked ``applied`` and contributes a note.
-    """
-    signal = base_signal
-    confidence = base_confidence
-    notes: List[str] = []
-
-    # 1. Hard gates - can only downgrade a BUY to HOLD.
-    for o in outcomes:
-        if not o.available:
-            continue
-        is_bad = (o.category == "regime_gate" and o.hint == "bearish") or (
-            o.category == "margin_gate" and o.hint == "deteriorating"
-        )
-        if is_bad and signal == "BUY":
-            signal = "HOLD"
-            o.applied = True
-            notes.append(f"Downgraded BUY->HOLD - {o.detail}")
-
-    # 2. Soft tilts - adjust confidence in the (possibly downgraded) direction.
-    for o in outcomes:
-        if o.available and o.category in ("relative_strength", "flows", "cpi", "usdinr") \
-                and o.hint in ("bullish", "bearish"):
-            delta = _tilt_for(signal, o.hint)
-            if delta != 0.0:
-                confidence += delta
-                o.applied = True
-                notes.append(f"{o.name}: {o.detail}")
-
-    # 3. Confirm/strengthen an existing directional call from the fundamentals:
-    #    strong/improving growth, or an IMPROVING margin trend. These only
-    #    adjust confidence in the stated direction; they never create or
-    #    upgrade a BUY (``_growth_delta`` returns 0 on a HOLD base).
-    for o in outcomes:
-        if not o.available:
-            continue
-        if o.category == "growth":
-            if o.hint in ("strong", "improving"):
-                delta = _growth_delta(signal, "strong")
-            elif o.hint in ("weak", "deteriorating"):
-                delta = _growth_delta(signal, "weak")
-            else:
-                delta = 0.0
-        elif o.category == "margin_gate" and o.hint == "improving":
-            delta = _growth_delta(signal, "strong")
-        else:
-            delta = 0.0
-        if delta != 0.0:
-            confidence += delta
-            o.applied = True
-            notes.append(f"{o.name}: {o.detail}")
-
-    return signal, _clamp(confidence), notes
+def _score(scorer: SignalScorer, signals: List[Tuple[str, float]],
+           profile: TimeframeProfile) -> Tuple[str, float]:
+    """Score *signals* at the profile's HOLD threshold; empty => HOLD/0.0."""
+    if not signals:
+        return "HOLD", 0.0
+    return scorer.score_signals(signals, hold_threshold=profile.hold_confidence)
 
 
 def _build_reasons(
-    base: RecommendationResult, outcomes: List[OverlayOutcome], applied_notes: List[str]
+    tech_reasons: List[str], outcomes: List[OverlayOutcome], applied_notes: List[str]
 ) -> List[str]:
     """Compose the final reasons list: technical reasons + overlay audit trail."""
     applied = sum(1 for o in outcomes if o.applied)
     skipped = sum(1 for o in outcomes if not o.available)
-    reasons: List[str] = list(base.reasons)
+    reasons: List[str] = list(tech_reasons)
     reasons.append(
         f"- FMCG overlays: {applied} applied, "
         f"{len(outcomes) - skipped - applied} available-but-neutral, {skipped} unavailable -"
@@ -599,7 +523,16 @@ def generate_fmcg_signal(
     *,
     token: str = "",
 ) -> FMCGSignalResult:
-    """Compute the FMCG signal: base technical call + FMCG overlays.
+    """Compute the FMCG signal: technical sub-signals + FMCG overlay votes.
+
+    The overlays are **first-class voters**: each available overlay casts a
+    weighted vote (see :mod:`recommendations.overlay_voting`) scored *alongside*
+    the technical sub-signals, so strong growth or a bullish regime can lift a
+    technically-neutral name to BUY (and weak growth push it to SELL). Margin
+    pressure keeps a hybrid risk-guard: a deteriorating (contracting) read can
+    only veto a BUY down to HOLD, never manufacture a SELL. ``base_signal`` /
+    ``base_confidence`` on the returned bundle remain the pure technical call for
+    the detail-view diagnostics.
 
     Args:
         df: Historical OHLCV DataFrame for *ticker* (already gated for length by
@@ -615,14 +548,16 @@ def generate_fmcg_signal(
         :class:`RecommendationResult` (the home-board / detail-view contract).
 
     Raises:
-        ValueError: Only if the base :class:`TechnicalEngine` rejects *df*
+        ValueError: Only if :meth:`TechnicalEngine.build_signals` rejects *df*
             (invalid or shorter than ``profile.min_bars``) - identical to the
             generic path. The overlay layer itself never raises.
     """
     if profile is None:
         profile = default_timeframe_profile()
 
-    base = TechnicalEngine().generate(df, ticker, profile)
+    scorer = SignalScorer()
+    sub_signals, tech_reasons, indicator_values = TechnicalEngine().build_signals(df, profile)
+    base_signal, base_confidence = _score(scorer, sub_signals, profile)
 
     # Gather sources (each degrades to a recorded skip; none raises).
     fmcg = fetch_niftyfmcg_candles(profile.period, profile.interval, token)
@@ -642,27 +577,32 @@ def generate_fmcg_signal(
         _growth_overlay(fund),
     ]
 
-    signal, confidence, applied_notes = _apply_overlays(base.signal, base.confidence, outcomes)
-    reasons = _build_reasons(base, outcomes, applied_notes)
+    # Fold overlay votes into the scorer, then apply the margin-pressure risk veto.
+    votes, vetoes, applied_notes = build_votes(outcomes, settings.OVERLAY_VOTE_WEIGHTS)
+    signal, confidence = _score(scorer, sub_signals + votes, profile)
+    signal, veto_notes = apply_risk_veto(signal, vetoes)
+    applied_notes = veto_notes + applied_notes
+
+    reasons = _build_reasons(tech_reasons, outcomes, applied_notes)
 
     result = RecommendationResult(
         ticker=ticker,
         signal=signal,
         confidence=_clamp(confidence),
         reasons=reasons,
-        indicator_values=dict(base.indicator_values),
+        indicator_values=dict(indicator_values),
         generated_at=datetime.now(timezone.utc).replace(tzinfo=None),
         timeframe=profile.label,
     )
     logger.info(
         "FMCG signal for %s [%s]: base=%s(%.2f) -> final=%s(%.2f); %d/%d overlays applied.",
-        ticker, profile.label, base.signal, base.confidence,
+        ticker, profile.label, base_signal, base_confidence,
         signal, result.confidence, sum(o.applied for o in outcomes), len(outcomes),
     )
     return FMCGSignalResult(
         result=result,
-        base_signal=base.signal,
-        base_confidence=base.confidence,
+        base_signal=base_signal,
+        base_confidence=base_confidence,
         overlays=outcomes,
         sources=sources,
     )

@@ -194,7 +194,7 @@ SECTOR_ORDER: List[str] = ["Banking", "IT", "Energy", "FMCG", "Finance", "Infras
 # it. The remaining sectors are commented templates showing the shape — do not
 # widen this set without a backtest to justify each value.
 SECTOR_PARAMETER_OVERRIDES: Dict[str, Dict[str, float]] = {
-    "Banking": {"hold_confidence": 0.50},
+    "Banking": {"hold_confidence": 0.45},
     # "IT":             {"hold_confidence": 0.55},
     # "Energy":         {"rsi_overbought": 75.0},
     # "FMCG":           {"hold_confidence": 0.60},
@@ -272,6 +272,42 @@ class Settings:
         "hold_confidence": 0.55,
     })
 
+    # Per-indicator weights for the technical sub-signals fed to the SignalScorer.
+    # RSI and Bollinger Bands sit in their neutral (HOLD) zone the vast majority
+    # of the time — RSI between oversold/overbought, price inside the ±2σ bands —
+    # so at equal weight they drown the trend trio (SMA/EMA/MACD) and pin the
+    # aggregate at HOLD. Down-weighting them lets a genuine trend produce a
+    # directional call instead of defaulting to HOLD. Keyed by indicator name as
+    # used in TechnicalEngine.build_signals.
+    TECHNICAL_SIGNAL_WEIGHTS: Dict[str, float] = field(default_factory=lambda: {
+        "rsi": 0.5,
+        "sma": 1.0,
+        "ema": 1.0,
+        "macd": 1.0,
+        "bollinger": 0.5,
+    })
+
+    # Vote weights for sector overlays folded into the SignalScorer alongside the
+    # technical sub-signals (the "first-class voter" model). Fundamentals
+    # (franchise/growth, asset-quality/margin) carry more weight than market-wide
+    # tilts. Keyed by OverlayOutcome.category (see banking/fmcg signals modules).
+    # Asset-quality/margin overlays get a hybrid risk-guard treatment in
+    # ``recommendations.overlay_voting``: a *deteriorating* read is a one-way veto
+    # (caps a BUY to HOLD, never a SELL vote), an *improving* read votes BUY at
+    # this weight.
+    OVERLAY_VOTE_WEIGHTS: Dict[str, float] = field(default_factory=lambda: {
+        "franchise": 1.5,
+        "growth": 1.5,
+        "asset_quality_gate": 1.5,
+        "margin_gate": 1.5,
+        "regime_gate": 1.0,
+        "relative_strength": 0.75,
+        "flows": 0.5,
+        "gsec": 0.5,
+        "cpi": 0.5,
+        "usdinr": 0.5,
+    })
+
     # Three analysis horizons. Each is evaluated independently by the
     # TechnicalEngine to produce its own BUY/HOLD/SELL recommendation.
     # Longer horizons use longer look-backs and demand stronger consensus
@@ -295,7 +331,7 @@ class Settings:
             bb_std=2.0,
             rsi_oversold=30.0,
             rsi_overbought=70.0,
-            hold_confidence=0.60,
+            hold_confidence=0.50,
             min_bars=30,
         ),
         TimeframeProfile(
@@ -316,7 +352,7 @@ class Settings:
             bb_std=2.0,
             rsi_oversold=30.0,
             rsi_overbought=70.0,
-            hold_confidence=0.55,
+            hold_confidence=0.45,
             min_bars=50,
         ),
         TimeframeProfile(
@@ -337,7 +373,7 @@ class Settings:
             bb_std=2.0,
             rsi_oversold=30.0,
             rsi_overbought=70.0,
-            hold_confidence=0.60,
+            hold_confidence=0.50,
             min_bars=40,
         ),
     ])

@@ -21,18 +21,21 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from config.settings import get_timeframe_profile
+from config.settings import get_timeframe_profile, settings
 from fmcg.data_sources import FMCGFundamentals, SourceResult
 from fmcg.signals import (
     OverlayOutcome,
-    _apply_overlays,
     _growth_overlay,
     _margin_overlay,
     generate_fmcg_signal,
     signal_for,
 )
 from recommendations.base_engine import RecommendationResult
+from recommendations.overlay_voting import apply_risk_veto, build_votes
 from recommendations.technical_engine import TechnicalEngine
+
+# Vote-weight map the voter model scores overlays with.
+WEIGHTS = settings.OVERLAY_VOTE_WEIGHTS
 
 _N_ROWS = 200
 _NUMERIC_FIELDS = (
@@ -138,45 +141,50 @@ def test_unverified_fundamentals_are_ignored() -> None:
     assert "unverified" in mg.detail.lower()
 
 
-def test_verified_margin_pressure_downgrades_buy() -> None:
-    """A verified below-threshold margin row gates a technical BUY down to HOLD."""
+def test_verified_margin_pressure_vetoes_buy() -> None:
+    """A verified below-threshold margin row is a one-way veto: caps a BUY to
+    HOLD, casts no SELL vote, leaves a SELL untouched (hybrid risk-guard)."""
     mg = _margin_overlay(_fund(verified=True, gross_margin_pct=28.0, ebitda_margin_pct=10.0))
     assert mg.available is True and mg.hint == "deteriorating"
 
-    signal, confidence, notes = _apply_overlays("BUY", 0.9, [mg])
+    votes, vetoes, _ = build_votes([mg], WEIGHTS)
+    assert votes == []           # risk guard never manufactures a SELL vote
+    assert mg in vetoes
+
+    signal, notes = apply_risk_veto("BUY", vetoes)
     assert signal == "HOLD"
     assert mg.applied is True
-    assert 0.0 <= confidence <= 1.0
     assert any("Downgraded BUY" in n for n in notes)
 
+    assert apply_risk_veto("SELL", vetoes)[0] == "SELL"
 
-def test_verified_strong_growth_strengthens_buy() -> None:
-    """A verified strong growth read raises confidence in an existing BUY."""
+
+def test_verified_strong_growth_votes_buy() -> None:
+    """A verified strong growth read casts a weighted BUY vote (no veto)."""
     gr = _growth_overlay(
         _fund(verified=True, volume_growth_pct=7.0, revenue_growth_yoy_pct=12.0,
               roce_pct=35.0, roe_pct=28.0)
     )
     assert gr.available is True and gr.hint == "strong"
 
-    signal, confidence, _ = _apply_overlays("BUY", 0.60, [gr])
-    assert signal == "BUY"
-    assert confidence > 0.60 and confidence <= 1.0
+    votes, vetoes, _ = build_votes([gr], WEIGHTS)
+    assert ("BUY", WEIGHTS["growth"]) in votes
+    assert vetoes == []
     assert gr.applied is True
 
 
-def test_regime_gate_only_downgrades_buy_never_sell() -> None:
-    """The bearish-regime gate suppresses a BUY but leaves a SELL untouched."""
+def test_regime_is_a_symmetric_voter() -> None:
+    """Regime is now a first-class voter: bullish votes BUY, bearish votes SELL."""
+    bullish = OverlayOutcome(
+        "Nifty FMCG sector regime", "regime_gate", available=True, hint="bullish",
+        detail="bullish regime",
+    )
     bearish = OverlayOutcome(
         "Nifty FMCG sector regime", "regime_gate", available=True, hint="bearish",
         detail="bearish regime",
     )
-    assert _apply_overlays("BUY", 0.8, [bearish])[0] == "HOLD"
-
-    bearish2 = OverlayOutcome(
-        "Nifty FMCG sector regime", "regime_gate", available=True, hint="bearish",
-        detail="bearish regime",
-    )
-    assert _apply_overlays("SELL", 0.8, [bearish2])[0] == "SELL"
+    assert ("BUY", WEIGHTS["regime_gate"]) in build_votes([bullish], WEIGHTS)[0]
+    assert ("SELL", WEIGHTS["regime_gate"]) in build_votes([bearish], WEIGHTS)[0]
 
 
 # ── (3) Trend deltas across verified quarters ────────────────────────────────
@@ -188,13 +196,15 @@ def test_margin_contraction_trend_vetoes_buy() -> None:
         _rec("2026-03-31", gross_margin_pct=46.0, ebitda_margin_pct=21.5),  # both down
     ]))
     assert mg.available and mg.raw["mode"] == "trend" and mg.hint == "deteriorating"
-    signal, _, notes = _apply_overlays("BUY", 0.9, [mg])
+    votes, vetoes, _ = build_votes([mg], WEIGHTS)
+    assert votes == [] and mg in vetoes
+    signal, notes = apply_risk_veto("BUY", vetoes)
     assert signal == "HOLD"
     assert any("Downgraded BUY" in n for n in notes)
 
 
-def test_margin_expansion_strengthens_but_never_creates_buy() -> None:
-    """Improving margin trend strengthens a BUY but never lifts a HOLD."""
+def test_margin_expansion_votes_buy() -> None:
+    """An improving (expanding) margin trend now casts a BUY vote (voter model)."""
     hist = _history([
         _rec("2025-12-31", gross_margin_pct=44.0, ebitda_margin_pct=21.0),
         _rec("2026-03-31", gross_margin_pct=46.0, ebitda_margin_pct=22.5),  # both up
@@ -202,11 +212,10 @@ def test_margin_expansion_strengthens_but_never_creates_buy() -> None:
     mg = _margin_overlay(hist)
     assert mg.available and mg.raw["mode"] == "trend" and mg.hint == "improving"
 
-    # HOLD base must stay HOLD (improving fundamentals never create a BUY).
-    assert _apply_overlays("HOLD", 0.5, [_margin_overlay(hist)])[0] == "HOLD"
-    # BUY base is strengthened.
-    sig_buy, conf_buy, _ = _apply_overlays("BUY", 0.60, [_margin_overlay(hist)])
-    assert sig_buy == "BUY" and conf_buy > 0.60
+    votes, vetoes, _ = build_votes([mg], WEIGHTS)
+    assert ("BUY", WEIGHTS["margin_gate"]) in votes  # improving => positive vote
+    assert vetoes == []
+    assert mg.applied is True
 
 
 def test_staleness_gap_falls_back_to_level() -> None:
@@ -218,18 +227,20 @@ def test_staleness_gap_falls_back_to_level() -> None:
     assert mg.raw["mode"] == "level_gap"
     assert "history gap" in mg.raw["label_note"]
     assert mg.hint == "stable"  # 21.0 > 14.0 threshold => not flagged
-    assert _apply_overlays("BUY", 0.8, [mg])[0] == "BUY"  # no veto from a level read
+    votes, vetoes, _ = build_votes([mg], WEIGHTS)
+    assert votes == [] and vetoes == []            # stable casts no vote, no veto
+    assert apply_risk_veto("BUY", vetoes)[0] == "BUY"
 
 
-def test_subthreshold_change_reads_stable_and_does_not_move_signal() -> None:
-    """A move below the noise floor is 'stable' and changes nothing."""
+def test_subthreshold_change_reads_stable_and_casts_no_vote() -> None:
+    """A move below the noise floor is 'stable' — no vote, no veto, no effect."""
     mg = _margin_overlay(_history([
         _rec("2025-12-31", ebitda_margin_pct=23.30),
         _rec("2026-03-31", ebitda_margin_pct=23.45),  # +0.15pp < 0.30pp floor
     ]))
     assert mg.raw["mode"] == "trend" and mg.hint == "stable"
-    signal, confidence, _ = _apply_overlays("BUY", 0.80, [mg])
-    assert signal == "BUY" and confidence == pytest.approx(0.80)
+    votes, vetoes, _ = build_votes([mg], WEIGHTS)
+    assert votes == [] and vetoes == []
     assert mg.applied is False
 
 
@@ -248,8 +259,8 @@ def test_growth_trend_net_verdict() -> None:
         _rec("2026-03-31", volume_growth_pct=6.0, revenue_growth_yoy_pct=8.0),  # both up
     ]))
     assert gr.available and gr.raw["mode"] == "trend" and gr.hint == "improving"
-    sig, conf, _ = _apply_overlays("BUY", 0.60, [gr])
-    assert sig == "BUY" and conf > 0.60
+    votes, vetoes, _ = build_votes([gr], WEIGHTS)
+    assert ("BUY", WEIGHTS["growth"]) in votes and vetoes == []
 
 
 def test_contract_holds_with_trend_history(
