@@ -1,0 +1,33 @@
+# IT fundamentals cache — hand-maintained, one row per (symbol, quarter).
+# 'verified' MUST be true for a row's metrics to shape the IT signal. Blank cells
+# mean the figure was not unambiguously disclosed/found — consumers treat blanks
+# as "unknown" and skip that metric (blank beats guess).
+#
+# Filled 2026-07-21 from published quarterly results (Q1 FY27 = quarter ended
+# 2026-06-30) via company press releases and financial-press coverage. Infosys
+# reports Q1 FY27 on 2026-07-23 (not out yet), so its latest CONFIRMED quarter
+# (Q4 FY26 = quarter ended 2026-03-31) is used instead. Metrics: revenue growth
+# (constant-currency YoY %), EBIT/operating margin (%), LTM voluntary attrition
+# (%), utilization ex-trainees (%), new-deal TCV (USD bn), RoE (%). Notes:
+#  - TCS Q1FY27: operating margin 24.0%, LTM IT-services attrition 13.6%, order-
+#    book TCV $9.5bn. CC YoY growth and utilization/RoE not cleanly disclosed.
+#  - INFY Q4FY26: operating margin ~20.9% (adjusted), FY26 LTM voluntary
+#    attrition 12.6%, Q4 CC YoY growth 4.1%. Per-quarter deal TCV not isolated
+#    ($14.9bn was the FY26 annual large-deal intake) — left blank.
+#  - HCLTECH Q1FY27: EBIT margin 16.9% (post-restructuring), CC YoY 2.6%, net
+#    new bookings TCV $2.4bn. Attrition not disclosed in the coverage used.
+#  - WIPRO Q1FY27: IT-services operating margin 16.0%, CC YoY 0.9%, large-deal
+#    bookings $1.6bn. Attrition not disclosed in the coverage used.
+#  - TECHM Q1FY27: EBIT margin 14.4%, LTM IT attrition 11.8%, CC YoY 6.6%, new
+#    deal wins TCV $1.08bn.
+#  - LTIM Q1FY27: EBIT margin 15.5%, LTM attrition 13.3%, CC YoY 6.4%, order
+#    inflow $1.68bn.
+#  - Utilization and RoE are rarely disclosed per quarter on a comparable basis
+#    and are left blank throughout — spot-check and fill if a source is found.
+symbol,as_of_date,revenue_growth_cc_pct,ebit_margin_pct,attrition_pct,utilization_pct,deal_tcv_usd_bn,roe_pct,verified
+TCS,2026-06-30,,24.0,13.6,,9.5,,true
+INFY,2026-03-31,4.1,20.9,12.6,,,,true
+HCLTECH,2026-06-30,2.6,16.9,,,2.4,,true
+WIPRO,2026-06-30,0.9,16.0,,,1.6,,true
+TECHM,2026-06-30,6.6,14.4,11.8,,1.08,,true
+LTIM,2026-06-30,6.4,15.5,13.3,,1.68,,true

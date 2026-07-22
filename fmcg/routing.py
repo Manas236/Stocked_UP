@@ -1,9 +1,9 @@
 """FMCG-universe routing: the single rule that decides what is an "FMCG stock".
 
 An instrument is routed to the FMCG module **if and only if** its bare symbol
-appears in ``fmcg/fundamentals_cache.csv`` (the FMCG universe). This module
-owns that membership test; the ticker → cache-symbol mapping is the shared
-:func:`banking.routing.bare_symbol` (reused, not copied).
+appears in ``fmcg/fundamentals_cache.csv`` (the FMCG universe). The generic
+membership test and ticker -> cache-symbol mapping live in
+:mod:`sectors.routing`; this module binds them to the FMCG universe.
 
 It is deliberately tiny and side-effect free: no Streamlit, no network, no
 signal or visualisation logic. The feature-flag gate (:data:`config.settings.
@@ -14,8 +14,8 @@ is on.
 
 from __future__ import annotations
 
-from banking.routing import bare_symbol
 from fmcg.data_sources import fmcg_universe
+from sectors.routing import bare_symbol, is_in_universe
 
 __all__ = ["bare_symbol", "is_fmcg_symbol"]
 
@@ -33,6 +33,4 @@ def is_fmcg_symbol(ticker: str) -> bool:
     Returns:
         ``True`` if the instrument should be handled by the FMCG module.
     """
-    if not ticker:
-        return False
-    return bare_symbol(ticker) in fmcg_universe()
+    return is_in_universe(ticker, fmcg_universe())

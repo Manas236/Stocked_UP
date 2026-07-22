@@ -54,3 +54,12 @@ def _offline_sector_sources(monkeypatch: pytest.MonkeyPatch):
             ("fetch_usdinr_rate", "USD/INR rate"),
         ):
             monkeypatch.setattr(f"{module}.{func}", _skip(source_name), raising=False)
+
+    for module in ("it.data_sources", "it.signals"):
+        for func, source_name in (
+            ("fetch_fii_dii_flows", "FII/DII net flows"),
+            ("fetch_usdinr_rate", "USD/INR rate"),
+            ("fetch_us10y_yield", "US 10Y Treasury yield"),
+            ("fetch_nasdaq100", "NASDAQ-100 index"),
+        ):
+            monkeypatch.setattr(f"{module}.{func}", _skip(source_name), raising=False)

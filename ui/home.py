@@ -30,6 +30,7 @@ from banking.signals import signal_for as banking_signal_for
 from config.settings import (
     BANKING_MODULE_ENABLED,
     FMCG_MODULE_ENABLED,
+    IT_MODULE_ENABLED,
     SECTOR_PARAMETER_OVERRIDES,
     TimeframeProfile,
     equities_by_sector,
@@ -44,6 +45,8 @@ from data.symbol_resolver import resolve
 from data.upstox_provider import UpstoxProvider
 from fmcg.routing import is_fmcg_symbol
 from fmcg.signals import signal_for as fmcg_signal_for
+from it.routing import is_it_symbol
+from it.signals import signal_for as it_signal_for
 from recommendations.base_engine import RecommendationResult
 from recommendations.technical_engine import TechnicalEngine
 from utils.logger import get_logger
@@ -97,6 +100,11 @@ def _glance_signal(
             return fmcg_signal_for(df, ticker, profile, token=token)
         except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
             logger.warning("FMCG glance failed for %s; using technical signal: %s", ticker, exc)
+    if IT_MODULE_ENABLED and is_it_symbol(ticker):
+        try:
+            return it_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning("IT glance failed for %s; using technical signal: %s", ticker, exc)
     return TechnicalEngine().generate(df, ticker, profile)
 
 

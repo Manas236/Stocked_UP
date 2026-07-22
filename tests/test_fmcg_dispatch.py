@@ -30,7 +30,7 @@ from recommendations.technical_engine import TechnicalEngine
 
 _PROFILE = get_timeframe_profile("short")
 _FMCG = "HINDUNILVR.NS"      # in fmcg/fundamentals_cache.csv -> FMCG universe
-_NONFMCG = "TCS.NS"          # IT, not FMCG
+_NONFMCG = "RELIANCE.NS"     # Energy, no sector module (pure technical control)
 _BANK = "HDFCBANK.NS"        # banking universe, must NOT route to FMCG
 
 

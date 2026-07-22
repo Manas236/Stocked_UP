@@ -175,6 +175,14 @@ INSTRUMENT_REGISTRY: List[InstrumentSpec] = [
     InstrumentSpec("TATACONSUM.NS", "Tata Consumer Products", "NSE_EQ|INE192A01025", "equity",
                    aliases=("tata consumer", "tata consumer products", "tcpl"), sector="FMCG"),
     InstrumentSpec("WIPRO.NS", "Wipro", "NSE_EQ|INE075A01022", "equity", sector="IT"),
+    # IT additions (ISINs are best-known at add time; the instrument master's
+    # authoritative key overrides these at resolve time, see symbol_resolver).
+    InstrumentSpec("HCLTECH.NS", "HCL Technologies", "NSE_EQ|INE860A01027", "equity",
+                   aliases=("hcl", "hcl tech", "hcl technologies"), sector="IT"),
+    InstrumentSpec("TECHM.NS", "Tech Mahindra", "NSE_EQ|INE669C01036", "equity",
+                   aliases=("tech mahindra", "techm"), sector="IT"),
+    InstrumentSpec("LTIM.NS", "LTIMindtree", "NSE_EQ|INE214T01019", "equity",
+                   aliases=("ltimindtree", "ltim", "mindtree", "l&t infotech"), sector="IT"),
 ]
 
 
@@ -223,6 +231,16 @@ BANKING_MODULE_ENABLED: bool = True
 # routed through ``fmcg.signals`` (home-board glance signal + detail signal)
 # and ``fmcg.visuals`` (detail view). Nothing else changes.
 FMCG_MODULE_ENABLED: bool = True
+
+
+# ── IT module feature flag ───────────────────────────────────────────────────
+# Master switch for the self-contained IT module (the ``it/`` package), mirroring
+# the banking/FMCG flags above. When ``False`` the app behaves exactly as without
+# the module: no IT signal overlays and no IT detail view — every IT dispatch site
+# falls through to the generic path. When ``True``, any instrument whose bare
+# symbol appears in ``it/fundamentals_cache.csv`` is routed through ``it.signals``
+# (home-board glance signal + detail signal) and ``it.visuals`` (detail view).
+IT_MODULE_ENABLED: bool = True
 
 
 @dataclass(frozen=True)
@@ -306,6 +324,8 @@ class Settings:
         "gsec": 0.5,
         "cpi": 0.5,
         "usdinr": 0.5,
+        "us10y": 0.5,
+        "nasdaq": 0.5,
     })
 
     # Three analysis horizons. Each is evaluated independently by the

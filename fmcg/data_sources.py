@@ -40,28 +40,27 @@ There is **no Yahoo fallback anywhere**, by design (same as banking).
 
 from __future__ import annotations
 
-import csv
 import os
-import re
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 
-# Shared envelope + helpers, reused from the banking module (see module
-# docstring). ``fetch_fii_dii_flows`` is re-exported so FMCG consumers (and the
-# test suite's offline patcher) can address it as ``fmcg.data_sources.*``.
-from banking.data_sources import (  # noqa: F401  (re-exports)
+# Shared envelope + helpers, reused from the sector-common core (see module
+# docstring). ``fetch_fii_dii_flows`` / ``fundamentals_mode`` are re-exported so
+# FMCG consumers (and the test suite's offline patcher) can address them as
+# ``fmcg.data_sources.*``.
+from sectors.data_sources import (  # noqa: F401  (re-exports)
+    USDINR_HISTORY_PATH,
+    FundamentalsStore,
     SourceResult,
-    fetch_fii_dii_flows,
-    fundamentals_mode,
-    parse_as_of_date,
     _append_history,
     _cache_data,
-    _to_bool,
-    _to_float,
+    fetch_fii_dii_flows,
+    fetch_index_candles,
+    fetch_usdinr_rate,
+    fundamentals_mode,
 )
 from utils.logger import get_logger
 
@@ -69,10 +68,6 @@ logger = get_logger(__name__)
 
 # Canonical location of the hand-maintained quarterly fundamentals cache.
 FUNDAMENTALS_PATH: Path = Path(__file__).with_name("fundamentals_cache.csv")
-
-# Local append-only observation log for the RBI USD/INR rate (current value
-# only on the page; one row per session accumulates into a usable history).
-USDINR_HISTORY_PATH: Path = Path(__file__).with_name("usdinr_history.csv")
 
 
 # ── Fundamentals cache (hand-maintained CSV) ─────────────────────────────────
@@ -112,9 +107,6 @@ class FMCGFundamentals:
     verified: bool = False
 
 
-# Every parsed row (any verified status), read once and memoised.
-_FUNDAMENTALS_ROWS: Optional[List[FMCGFundamentals]] = None
-
 # CSV column -> FMCGFundamentals float field (symbol/as_of_date handled apart).
 _NUMERIC_FIELDS: tuple = (
     "volume_growth_pct",
@@ -126,82 +118,27 @@ _NUMERIC_FIELDS: tuple = (
     "roe_pct",
 )
 
-
-def _decomment(lines: Iterable[str]):
-    """Drop blank lines and ``#`` comment lines so the CSV may be annotated."""
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        yield line
-
-
-def _row_to_fundamentals(symbol: str, raw: Dict[str, str]) -> FMCGFundamentals:
-    """Build a :class:`FMCGFundamentals` from one ``csv.DictReader`` row."""
-    metrics = {field: _to_float(raw.get(field)) for field in _NUMERIC_FIELDS}
-    as_of = (raw.get("as_of_date") or "").strip() or None
-    verified = _to_bool(raw.get("verified"))
-    return FMCGFundamentals(symbol=symbol, as_of_date=as_of, verified=verified, **metrics)
-
-
-def _sort_key(record: FMCGFundamentals) -> date:
-    """Ascending sort key by as-of date; undated rows sort earliest."""
-    return parse_as_of_date(record.as_of_date) or date.min
+# The FMCG fundamentals store (generic loader parameterized by this sector's
+# record type, numeric columns, and CSV path). Module-level functions below are
+# thin delegations so existing ``fmcg.data_sources.*`` call sites and the
+# ``fmcg.signals`` re-binds are untouched.
+_STORE = FundamentalsStore("fmcg", FUNDAMENTALS_PATH, FMCGFundamentals, _NUMERIC_FIELDS)
 
 
 def _load_all_rows(*, force_reload: bool = False) -> List[FMCGFundamentals]:
-    """Parse every CSV row once (any verified status). Never raises.
-
-    A missing or malformed file yields an empty list (logged), and the FMCG
-    universe is then empty.
-
-    Args:
-        force_reload: Re-read the file even if a cached copy exists (test hook
-            and a way to pick up hand edits without restarting).
-    """
-    global _FUNDAMENTALS_ROWS
-    if _FUNDAMENTALS_ROWS is not None and not force_reload:
-        return _FUNDAMENTALS_ROWS
-
-    rows: List[FMCGFundamentals] = []
-    if not FUNDAMENTALS_PATH.exists():
-        logger.warning(
-            "fmcg: fundamentals cache missing at %s; FMCG universe is empty.",
-            FUNDAMENTALS_PATH,
-        )
-        _FUNDAMENTALS_ROWS = rows
-        return rows
-
-    try:
-        with FUNDAMENTALS_PATH.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.DictReader(_decomment(fh))
-            for raw in reader:
-                symbol = (raw.get("symbol") or "").strip().upper()
-                if not symbol:
-                    continue
-                rows.append(_row_to_fundamentals(symbol, raw))
-    except Exception as exc:  # noqa: BLE001 - a bad cache must not break the app
-        logger.warning("fmcg: failed to read fundamentals cache: %s", exc)
-        rows = []
-
-    _FUNDAMENTALS_ROWS = rows
-    logger.info(
-        "fmcg: loaded %d fundamentals row(s) across %d symbol(s).",
-        len(rows), len({r.symbol for r in rows}),
-    )
-    return rows
+    """Load every parsed row (compat shim over the store); syncs the store to the
+    current module-level ``FUNDAMENTALS_PATH`` so path-reassigning tests work."""
+    _STORE.path = FUNDAMENTALS_PATH
+    return _STORE.load_all_rows(force_reload=force_reload)
 
 
 def load_fundamentals(*, force_reload: bool = False) -> Dict[str, FMCGFundamentals]:
     """Return the latest row per symbol by as-of date (ANY verified status).
 
-    This keeps the FMCG universe non-empty and serves the degraded case. For
-    trend analysis use :func:`load_fundamentals_history`.
+    Keeps the FMCG universe non-empty and serves the degraded case. For trend
+    analysis use :func:`load_fundamentals_history`.
     """
-    latest: Dict[str, FMCGFundamentals] = {}
-    for record in sorted(_load_all_rows(force_reload=force_reload), key=_sort_key):
-        latest[record.symbol] = record  # ascending sort => last write wins (newest)
-    return latest
+    return _STORE.load_fundamentals(force_reload=force_reload)
 
 
 def load_fundamentals_history(
@@ -212,11 +149,7 @@ def load_fundamentals_history(
     Unverified/seed rows are excluded entirely; symbols with no verified rows
     are absent from the mapping.
     """
-    history: Dict[str, List[FMCGFundamentals]] = {}
-    for record in sorted(_load_all_rows(force_reload=force_reload), key=_sort_key):
-        if record.verified:
-            history.setdefault(record.symbol, []).append(record)
-    return history
+    return _STORE.load_fundamentals_history(force_reload=force_reload)
 
 
 def fmcg_universe() -> "frozenset[str]":
@@ -226,91 +159,26 @@ def fmcg_universe() -> "frozenset[str]":
     an instrument to the FMCG module is equivalent to membership here (see
     :func:`fmcg.routing.is_fmcg_symbol`).
     """
-    return frozenset(load_fundamentals().keys())
+    return _STORE.universe()
 
 
 def get_fundamentals(symbol: str) -> SourceResult:
     """Return the VERIFIED fundamentals history for *symbol* as a :class:`SourceResult`.
 
-    Mirrors ``banking.data_sources.get_fundamentals``: ``data`` is the verified
-    history (ascending by as-of date); degrades to ``ok=False`` with a reason
-    when the symbol is absent or carries no verified quarters, in which case
-    the FMCG signal falls through to the pure technical call.
+    ``data`` is the verified history (ascending by as-of date); degrades to
+    ``ok=False`` with a reason when the symbol is absent or carries no verified
+    quarters, in which case the FMCG signal falls through to the pure technical
+    call.
     """
-    name = "Fundamentals cache"
-    sym = (symbol or "").strip().upper()
-    latest_by_symbol = load_fundamentals()
-    if sym not in latest_by_symbol:
-        return SourceResult(
-            name=name, ok=False, source="CSV",
-            reason=f"No fundamentals row for '{symbol}' in {FUNDAMENTALS_PATH.name}.",
-        )
-    history = load_fundamentals_history().get(sym, [])
-    if not history:
-        return SourceResult(
-            name=name, ok=False, source="CSV",
-            as_of=latest_by_symbol[sym].as_of_date,
-            reason=(
-                f"No verified quarters for '{symbol}' (seed/unverified data); "
-                "not used to shape the signal."
-            ),
-        )
-    return SourceResult(
-        name=name, ok=True, data=history, source="CSV", as_of=history[-1].as_of_date
-    )
+    return _STORE.get_fundamentals(symbol)
 
 
-# ── NIFTY FMCG index candles (existing Upstox pipeline, unchanged) ───────────
+# ── NIFTY FMCG index candles (generic Upstox pipeline, unchanged) ────────────
 
 @_cache_data(ttl=900, show_spinner=False)
 def fetch_niftyfmcg_candles(period: str, interval: str, token: str) -> SourceResult:
-    """Fetch NIFTY FMCG index candles via the existing Upstox provider.
-
-    Reuses :class:`data.upstox_provider.UpstoxProvider` and the authoritative
-    instrument key from the symbol resolver - no new fetch logic, no Yahoo.
-
-    Args:
-        period: Lookback window string (e.g. ``"6mo"``).
-        interval: Bar interval string (e.g. ``"1d"``).
-        token: Upstox analytics token (empty string degrades the source).
-
-    Returns:
-        ``ok=True`` with ``data`` set to a normalised OHLCV ``DataFrame`` on
-        success; otherwise ``ok=False`` with the precise reason.
-    """
-    name = "NIFTY FMCG candles"
-    if not token:
-        return SourceResult(name=name, ok=False, reason="No Upstox token configured.")
-    try:
-        from data.symbol_resolver import resolve
-        from data.upstox_provider import UpstoxProvider
-
-        res = resolve("NIFTY FMCG")
-        key = res.instrument_key if res.ok else None
-        provider = UpstoxProvider(api_token=token)
-        fetch = provider.fetch_with_metadata(
-            "NIFTY FMCG", period, interval, instrument_key=key
-        )
-        if not fetch.ok:
-            return SourceResult(
-                name=name,
-                ok=False,
-                source="Upstox",
-                reason=fetch.error or "Upstox returned no candles for NIFTY FMCG.",
-            )
-        last = fetch.last_date
-        return SourceResult(
-            name=name,
-            ok=True,
-            data=fetch.df,
-            source="Upstox",
-            as_of=last.strftime("%Y-%m-%d %H:%M") if last is not None else None,
-        )
-    except Exception as exc:  # noqa: BLE001 - degrade, never raise
-        logger.warning("fmcg: NIFTY FMCG candle fetch failed: %s", exc)
-        return SourceResult(
-            name=name, ok=False, reason=f"{type(exc).__name__}: {exc}"
-        )
+    """Fetch NIFTY FMCG index candles via the shared Upstox candle fetcher."""
+    return fetch_index_candles("NIFTY FMCG candles", "NIFTY FMCG", period, interval, token)
 
 
 # ── CPI inflation (data.gov.in, free API key) ────────────────────────────────
@@ -369,75 +237,6 @@ def fetch_cpi_inflation(lookback: int = 24) -> SourceResult:
         return SourceResult(
             name=name, ok=False, source="data.gov.in",
             reason=f"data.gov.in call failed: {type(exc).__name__}: {exc}",
-        )
-
-
-# ── USD/INR rate (RBI homepage via jugaad-data) ──────────────────────────────
-
-def _parse_fx_rate(value: Any) -> Optional[float]:
-    """Parse an RBI FX cell like ``"₹ 83.5250"`` / ``"83.52"`` to a float.
-
-    Range cells (containing ``-``) are ambiguous and resolve to ``None``.
-    """
-    text = str(value or "").strip()
-    if "-" in text:
-        return None
-    match = re.search(r"(\d+(?:\.\d+)?)", text)
-    return float(match.group(1)) if match else None
-
-
-@_cache_data(ttl=3600, show_spinner=False)
-def fetch_usdinr_rate(lookback_days: int = 60) -> SourceResult:
-    """Fetch the USD/INR rate series (RBI homepage via ``jugaad-data``).
-
-    The RBI page carries only the CURRENT rate, so each observation is
-    appended to :data:`USDINR_HISTORY_PATH`; the returned series (and hence the
-    direction overlay) becomes meaningful once two sessions have been observed.
-    A rising USD/INR (weakening rupee) inflates imported FMCG input costs
-    (palm oil, crude-linked packaging). Degrades to a skip when ``jugaad-data``
-    is absent, the fetch fails, or the page carries no USD entry. Never raises.
-
-    Args:
-        lookback_days: Trailing window of rate observations to retain.
-
-    Returns:
-        ``ok=True`` with a date-indexed rate ``Series`` on success, else skip.
-    """
-    name = "USD/INR rate"
-    try:
-        from jugaad_data.rbi import RBI  # type: ignore
-
-        rates = RBI().current_rates()
-        usd_key = next((k for k in rates if "USD" in str(k).upper()), None)
-        level = _parse_fx_rate(rates.get(usd_key)) if usd_key else None
-        if level is None:
-            return SourceResult(
-                name=name, ok=False, source="RBI",
-                reason="RBI page reachable but no parseable USD/INR entry.",
-            )
-        today = date.today().isoformat()
-        history = _append_history(
-            USDINR_HISTORY_PATH, {"date": today, "usdinr": level}
-        )
-        recent = history.tail(lookback_days)
-        series = pd.Series(
-            pd.to_numeric(recent["usdinr"], errors="coerce").values,
-            index=pd.to_datetime(recent["date"], errors="coerce"),
-            name="usdinr",
-        ).dropna()
-        return SourceResult(
-            name=name, ok=True, data=series, source=f"RBI ({usd_key})", as_of=today
-        )
-    except ImportError:
-        return SourceResult(
-            name=name, ok=False,
-            reason="jugaad-data not installed (optional dependency).",
-        )
-    except Exception as exc:  # noqa: BLE001 - degrade, never raise
-        logger.warning("fmcg: USD/INR via jugaad-data/RBI failed: %s", exc)
-        return SourceResult(
-            name=name, ok=False, source="RBI",
-            reason=f"RBI fetch failed: {type(exc).__name__}: {exc}",
         )
 
 

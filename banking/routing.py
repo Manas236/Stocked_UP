@@ -1,9 +1,9 @@
 """Banking-universe routing: the single rule that decides what is a "bank".
 
 An instrument is routed to the banking module **if and only if** its bare
-symbol appears in ``banking/fundamentals_cache.csv`` (the banking universe). This
-module owns that membership test and the suffix-stripping that maps an app
-ticker (``"HDFCBANK.NS"``) to a cache symbol (``"HDFCBANK"``).
+symbol appears in ``banking/fundamentals_cache.csv`` (the banking universe). The
+generic membership test and the suffix-stripping (:func:`bare_symbol`) live in
+:mod:`sectors.routing`; this module binds them to the banking universe.
 
 It is deliberately tiny and side-effect free: no Streamlit, no network, no
 signal or visualisation logic. The feature-flag gate (:data:`config.settings.
@@ -14,15 +14,9 @@ answers only "is this symbol a bank?", regardless of whether the module is on.
 from __future__ import annotations
 
 from banking.data_sources import banking_universe
+from sectors.routing import bare_symbol, is_in_universe
 
-
-def bare_symbol(ticker: str) -> str:
-    """Map an app ticker to its bare upper-case symbol.
-
-    ``"HDFCBANK.NS"`` → ``"HDFCBANK"``; ``"sbin.bo"`` → ``"SBIN"``. An empty or
-    ``None`` input yields ``""``.
-    """
-    return (ticker or "").split(".", 1)[0].strip().upper()
+__all__ = ["bare_symbol", "is_banking_symbol"]
 
 
 def is_banking_symbol(ticker: str) -> bool:
@@ -38,6 +32,4 @@ def is_banking_symbol(ticker: str) -> bool:
     Returns:
         ``True`` if the instrument should be handled by the banking module.
     """
-    if not ticker:
-        return False
-    return bare_symbol(ticker) in banking_universe()
+    return is_in_universe(ticker, banking_universe())

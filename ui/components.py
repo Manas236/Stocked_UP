@@ -8,11 +8,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
+from html import escape
 from typing import Generator, Optional
 
 import streamlit as st
 
 from recommendations.base_engine import RecommendationResult
+from recommendations.plain_language import (
+    plain_language_consensus,
+    plain_language_summary,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -102,11 +107,20 @@ def render_recommendation_card(
         else ""
     )
 
+    # Plain-English "what this means" line — the product view of the read. The
+    # precise indicator reasons stay in the "Signal reasons" expander below as
+    # the diagnostics behind it.
+    summary_html = (
+        f'<p style="margin:14px 0 0 0;color:#eceff1;font-size:0.95rem;line-height:1.5;">'
+        f"{escape(plain_language_summary(result))}</p>"
+    )
+
     st.markdown(
         f'<div style="border:1px solid #37474f;border-radius:12px;padding:20px;margin-bottom:16px;">'
         f'<h3 style="margin:0 0 4px 0;">{title}</h3>'
         f"{subheading_html}"
         f'<span style="{badge_style}">{icon} {result.signal}</span>'
+        f"{summary_html}"
         f'<p style="margin:12px 0 4px 0;color:#90a4ae;font-size:0.85rem;">Confidence</p>'
         f"{subtitle_html}"
         f"</div>",
@@ -138,6 +152,13 @@ def render_timeframe_summary(results: dict) -> None:
             icon = _SIGNAL_COLOURS.get(result.signal, "⚪")
             parts.append(f"**{label}:** {icon} {result.signal} ({result.confidence * 100:.0f}%)")
     st.markdown(" &nbsp;•&nbsp; ".join(parts))
+
+    # Plain-English cross-horizon line: only appears when the horizons tell a
+    # story worth spelling out (a call that flips near→long, or lines up across
+    # all of them) — otherwise the chips above stand on their own.
+    consensus = plain_language_consensus(results)
+    if consensus:
+        st.caption(consensus)
 
 
 def render_indicator_table(indicator_values: dict) -> None:

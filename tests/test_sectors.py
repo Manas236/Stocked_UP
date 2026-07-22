@@ -110,7 +110,8 @@ def test_equities_by_sector_grouping_and_order() -> None:
     groups = equities_by_sector()
 
     # Correct membership.
-    assert set(groups["IT"]) == {"TCS.NS", "INFY.NS", "WIPRO.NS"}
+    assert set(groups["IT"]) == {"TCS.NS", "INFY.NS", "WIPRO.NS",
+                                 "HCLTECH.NS", "TECHM.NS", "LTIM.NS"}
     assert {"HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS"} <= set(groups["Banking"])
 
     # Stable order: known sectors appear in SECTOR_ORDER order.

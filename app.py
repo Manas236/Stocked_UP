@@ -30,6 +30,7 @@ from banking.visuals import Panel, render_panels
 from config.settings import (
     BANKING_MODULE_ENABLED,
     FMCG_MODULE_ENABLED,
+    IT_MODULE_ENABLED,
     TimeframeProfile,
     get_sector,
     get_timeframe_profile,
@@ -44,6 +45,10 @@ from fmcg.routing import is_fmcg_symbol
 from fmcg.signals import FMCGSignalResult, generate_fmcg_signal
 from fmcg.signals import signal_for as fmcg_signal_for
 from fmcg.visuals import render_panels as render_fmcg_panels
+from it.routing import is_it_symbol
+from it.signals import ITSignalResult, generate_it_signal
+from it.signals import signal_for as it_signal_for
+from it.visuals import render_panels as render_it_panels
 from data.upstox_provider import UpstoxFetchResult, UpstoxProvider
 from indicators.momentum import calculate_rsi
 from indicators.trend import calculate_macd, calculate_sma
@@ -209,6 +214,14 @@ def _detail_signal(
                 "FMCG detail signal failed for %s [%s]; using technical: %s",
                 ticker, profile.label, exc,
             )
+    if IT_MODULE_ENABLED and is_it_symbol(ticker):
+        try:
+            return it_signal_for(df, ticker, profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - degrade to technical, never blank a card
+            logger.warning(
+                "IT detail signal failed for %s [%s]; using technical: %s",
+                ticker, profile.label, exc,
+            )
     return engine.generate(df, ticker, profile)
 
 
@@ -303,6 +316,7 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
     # are disjoint (each is its own fundamentals cache), so at most one fires.
     use_banking = BANKING_MODULE_ENABLED and is_banking_symbol(ticker)
     use_fmcg = FMCG_MODULE_ENABLED and is_fmcg_symbol(ticker)
+    use_it = IT_MODULE_ENABLED and is_it_symbol(ticker)
 
     # Resolve once to the authoritative Upstox key for every fetch below.
     res = resolve(ticker)
@@ -470,6 +484,33 @@ def render_detail(ticker: str, config: Dict[str, object]) -> None:
             )
             if show_debug:
                 _render_sector_diagnostics(fmcg_bundle, panels, label="FMCG")
+            st.subheader(f"Indicator readings · {chart_profile.label}")
+            if chart_run.result is not None:
+                render_indicator_table(chart_run.result.indicator_values)
+            else:
+                st.info("No indicator values to display for this timeframe.")
+            return
+
+    # ── IT detail panels (flag-gated) ────────────────────────────────────────────
+    # Same shape as the banking/FMCG blocks above: swap ONLY the chart-panel region
+    # for the 12-panel IT view; any failure degrades to the generic charts.
+    if use_it:
+        it_bundle: Optional[ITSignalResult] = None
+        try:
+            eff_chart_profile = profile_for(ticker, chart_profile)
+            it_bundle = generate_it_signal(df_chart, ticker, eff_chart_profile, token=token)
+        except Exception as exc:  # noqa: BLE001 - fall back to the generic charts
+            logger.warning(
+                "IT panels failed for %s [%s]; using generic charts: %s",
+                ticker, chart_profile.label, exc,
+            )
+        if it_bundle is not None:
+            panels = render_it_panels(
+                it_bundle, df_chart, chart_profile=chart_profile,
+                show_bollinger=config["show_bollinger"],
+            )
+            if show_debug:
+                _render_sector_diagnostics(it_bundle, panels, label="IT")
             st.subheader(f"Indicator readings · {chart_profile.label}")
             if chart_run.result is not None:
                 render_indicator_table(chart_run.result.indicator_values)

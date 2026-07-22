@@ -31,7 +31,7 @@ from recommendations.technical_engine import TechnicalEngine
 
 _PROFILE = get_timeframe_profile("short")
 _BANK = "HDFCBANK.NS"        # in fundamentals_cache.csv -> banking universe
-_NONBANK = "TCS.NS"          # not a bank
+_NONBANK = "RELIANCE.NS"     # Energy, no sector module (pure technical control)
 
 
 @pytest.fixture()
